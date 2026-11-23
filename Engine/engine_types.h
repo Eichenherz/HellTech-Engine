@@ -37,8 +37,9 @@ enum class upload_t
 
 struct mesh_upload_req
 {
-	hpk_mesh_desc   hpkMesh;
-    u32             meshID;
+	hpk_mesh_desc   hpkMesh             = {};
+    byte_range      stagingBuffRange    = {};
+    u32             meshID              = ~0u;
 };
 
 struct renderer_dbg_draw

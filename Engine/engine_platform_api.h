@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef __HELLTECH_ENGINE_PLATFORM_API_H__
-#define __HELLTECH_ENGINE_PLATFORM_API_H__
+#ifndef HELLTECH_ENGINE_PLATFORM_API_H
+#define HELLTECH_ENGINE_PLATFORM_API_H
 
 #include <ht_core_types.h>
 
@@ -121,11 +121,10 @@ u64 HtCurrentThreadIdx();
 
 struct renderer_interface
 {
-    virtual void		    InitBackend( u64 hInst, u64 hWnd ) = 0;
+    virtual void		    InitBackend( u64 hInst, u64 hWnd, std::span<u8> stagingBufferHostMem ) = 0;
     virtual bool            PollJobCompletion( atomic_u64* hJobDoneSignal ) = 0;
     virtual void		    UploadMeshes( atomic_u64*, std::span<const mesh_upload_req>, void*, linear_arena& ) = 0;
     virtual void		    HostFrames( const frame_data&, linear_arena&, gpu_data& ) = 0;
-    virtual std::span<u8>   GetDmaBuffer() = 0;
 };
 
 renderer_interface* MakeRenderer( linear_arena& );
@@ -147,4 +146,4 @@ struct helltech_interface
 
 helltech_interface* MakeHelltech( linear_arena& arena );
 
-#endif //!__HELLTECH_ENGINE_PLATFORM_COMMON_H__
+#endif //!HELLTECH_ENGINE_PLATFORM_COMMON_H

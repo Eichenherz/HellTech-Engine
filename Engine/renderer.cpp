@@ -1665,7 +1665,8 @@ struct renderer_context final : renderer_interface
 
 	std::array<virtual_frame, MAX_FIF>	            vrtFrames;
 
-	vk_buffer                                       stagingBuff;
+	vk_buffer                                       ownedStagingBuff;
+    vk_buffer                                       externalStagingBuff;
 
     vk_buffer                                       megaGpuPayloadBuff;
 	vk_buffer                                       megaGpuMeshletBuff;
@@ -1691,7 +1692,7 @@ struct renderer_context final : renderer_interface
 	const u32								        framesInFlight = MAX_FIF;
 
 
-	void            InitBackend( u64 hInst, u64 hWnd ) override;
+	void            InitBackend( u64 hInst, u64 hWnd, std::span<u8> stagingBufferHostMem ) override;
 
 	bool            PollJobCompletion( atomic_u64* hJobDoneSignal ) override
 	{
@@ -1706,8 +1707,6 @@ struct renderer_context final : renderer_interface
 	                                void* diskAssetStore, linear_arena& arena ) override;
 
 	void            HostFrames( const frame_data& frameData, linear_arena& scratchArena, gpu_data& gpuData ) override;
-
-    std::span<u8>   GetDmaBuffer() override { return HostView( stagingBuff ); }
 
 	u32             UpdateSceneData( virtual_frame& thisVFrame, const frame_data& frameData )
     {
@@ -1751,7 +1750,7 @@ struct renderer_context final : renderer_interface
 
 renderer_interface* MakeRenderer( linear_arena& arena ) { return ArenaNew<renderer_context>( arena ); }
 
-void renderer_context::InitBackend( u64 hInst, u64 hWnd )
+void renderer_context::InitBackend( u64 hInst, u64 hWnd, std::span<u8> stagingBufferHostMem )
 {
 	config = { .renderWidth = SCREEN_WIDTH, .renderHeight = SCREEN_HEIGHT };
 
@@ -1777,13 +1776,20 @@ void renderer_context::InitBackend( u64 hInst, u64 hWnd )
     std::ranges::fill( cpuMeshRefs, HMESH32{} );
 
 
-	stagingBuff = pVkCtx->CreateBuffer( {
-		.name		    = "StagingBuff",
+	ownedStagingBuff = pVkCtx->CreateBuffer( {
+		.name		    = "OwnedStagingBuff",
 		.usageFlags	    = buffer_usage::XFER_SRC,
-		.szInBytes	    = 256 * MB,
-		.memProps	    = buffer_mem_props::STAGING,
-	    .alignment      = RAW_DISK_SECTOR_ALIGNMENT // NOTE: this is necessary if we use this as the io ring dst too
+		.szInBytes	    = 8 * MB,
+		.memProps	    = buffer_mem_props::STAGING
 	} );
+
+    externalStagingBuff = pVkCtx->CreateBufferFromExtMem( {
+        .name		    = "ExternalStagingBuff",
+        .usageFlags	    = buffer_usage::XFER_SRC,
+        .szInBytes	    = std::size( stagingBufferHostMem ),
+        .memProps	    = buffer_mem_props::STAGING,
+        .alignment      = RAW_DISK_SECTOR_ALIGNMENT // NOTE: this is necessary if we use this as the io ring dst too
+    }, stagingBufferHostMem );
 
     megaGpuPayloadBuff = pVkCtx->CreateBuffer( {
         .name			= "MegaGpuPayloadBuff",
@@ -1929,8 +1935,8 @@ void renderer_context::UploadMeshes(
 
 	copyCmdBuff.CmdBeginCmdBuffer();
 
-	copyCmdBuff.CmdCopyBuffer( stagingBuff, megaGpuMeshletBuff, mltRegionCopies );
-	copyCmdBuff.CmdCopyBuffer( stagingBuff, megaGpuPayloadBuff, pldRegionCopies );
+	copyCmdBuff.CmdCopyBuffer( ownedStagingBuff, megaGpuMeshletBuff, mltRegionCopies );
+	copyCmdBuff.CmdCopyBuffer( ownedStagingBuff, megaGpuPayloadBuff, pldRegionCopies );
 
 	copyCmdBuff.CmdEndCmdBuffer();
 

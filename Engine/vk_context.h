@@ -176,6 +176,8 @@ struct vk_context
 	VkDescriptorSet							descSet;
 
 	VkPhysicalDeviceProperties				gpuProps;
+    VkDeviceSize                            minImportedHostPtrAlign;
+
 	VkPhysicalDevice						gpu;
 	VkDevice								device;
 	
@@ -192,6 +194,8 @@ struct vk_context
 	vk_swapchain_config                     scConfig;
 
 	vk_buffer           CreateBuffer( const buffer_info& buffInfo );
+    // TODO: currently it handles JUST HOST MEM OK ?
+    vk_buffer           CreateBufferFromExtMem( const buffer_info& buffInfo, std::span<u8> extMem );
 	vk_image            CreateImage( const image_info& imgInfo );
 
 	void                PushResourceFree( const vk_resc_deletion& rscDeletion ) { rscDeletionQueue.push_back( rscDeletion ); }

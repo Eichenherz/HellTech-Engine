@@ -2,18 +2,17 @@
 #include <ht_memory.h>
 #include <ht_array.h>
 #include <ht_math.h>
-#include <../HtLib/ht_renderer_types.h>
+#include <ht_renderer_types.h>
+#include <ht_io_queue.h>
 
-#include <System/sys_file.h>
+#include <System/sys_disk_io.h>
 #include <System/sys_sync.h>
-#include <ht_atomic_stack.h>
 
 #include "engine_platform_api.h"
 #include "engine_types.h"
 #include "im_gui.h"
 
 
-#include <System/sys_io_ring.h>
 
 
 //==================CONSTEXPR===================//
@@ -195,7 +194,12 @@ struct helltech final : helltech_interface
 	im_gui_ctx							imGuiCtx		= {};
 
 	renderer_dbg_draw					rndDbgFlags		= {};
-	renderer_interface*                 pRenderer		= {};
+
+    void*                               diskAssetStore  = nullptr;
+
+    io_queue<256>                       ioQueue         = {};
+
+	renderer_interface*                 pRenderer		= nullptr;
     // NOTE: these are hard capped, we don't care to grow free the mem OS will do it for us on program exit
     borrowed_array<gpu_instance>		drawables		= {};
 	borrowed_array<upload_job_payload*> jobCache		= {};
@@ -206,8 +210,6 @@ struct helltech final : helltech_interface
     std::span<hpk_sector_desc>          sectorsSpan     = {};
     std::span<gpu_instance>             gpuInstSpan     = {};
     std::span<hpk_mesh_desc>            meshDescSpan    = {};
-
-    void*                               diskAssetStore  = nullptr;
 
 	float								moveSpeed		= 1.2f;
 	float								mouseSensitivity = 0.002f;
@@ -289,8 +291,8 @@ void HTAssembleUI( renderer_dbg_draw& rndDbgFlags, void* pTimedZones, void*	pPip
                 { .name = " VBuffer PixelHash", .pData = &rndDbgFlags.vBuffPixelHash, .type = imgui_widget_type::CHECKBOX },
                 { .name = " Draw Inst AABBs", .pData = &rndDbgFlags.dbgDraw, .type = imgui_widget_type::CHECKBOX },
                 { .name = "Press F to freeze MainView", .type	= imgui_widget_type::TEXT },
-                { .name = "Press L to toggle mesh LOD", .type = imgui_widget_type::TEXT },
-                { .name = "Press K to toggle meshlet LOD", .type = imgui_widget_type::TEXT },
+                { .name = "\nPress L to toggle mesh LOD", .type = imgui_widget_type::TEXT },
+                { .name = "\nPress K to toggle meshlet LOD", .type = imgui_widget_type::TEXT },
             },
             .name	= "Renderer Dbg Modes",
             .flags	= ImGuiWindowFlags_NoScrollbar
@@ -316,9 +318,16 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
     debugCam		= virtual_camera{ viewportDim, fovRads, zNear, IS_WORLD_RH };
     pRenderer       = MakeRenderer( *pPersistentArena );
     // NOTE: need to init before the renderer which inits the render pass
-    imGuiCtx = im_gui_ctx{ width, height };
+    imGuiCtx        = im_gui_ctx{ width, height };
 
-    pRenderer->InitBackend( hInst, hWnd );
+    constexpr char assetFilePath[] = "D:/3d models/caldera.hpk";
+    // TODO: maybe make a register func for the ioQueue
+    diskAssetStore  = ht_os_create_file( assetFilePath, file_permission_t::READ, file_create_t::OPEN_IF_EXISTS,
+        file_access_t::RAW_CONCURRENT );
+
+    ioQueue         = decltype( ioQueue ){ diskAssetStore, 128 * MB };
+
+    pRenderer->InitBackend( hInst, hWnd, AsBytesWritable( ioQueue.readRingBuff ) );
 
     drawables       = borrowed_array{ ArenaNewArray<gpu_instance>( *pGameArena, MAX_INSTANCES_IN_SCENE ) };
     // NOTE: arbitrary sized for now
@@ -326,21 +335,17 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
     timedZones      = borrowed_array{ ArenaNewArray<ht_timed_zone>( *pDebugArena, 256 ) };
     pipelinesStats  = borrowed_array{ ArenaNewArray<ht_pipeline_stats>( *pDebugArena, 64 ) };
 
-    // NOTE: hpk open func
-    constexpr char assetFilePath[] = "D:/3d models/caldera.hpk";
-
-    void* hHpkFile = ht_os_create_file( assetFilePath, file_permission_t::READ,
-        file_create_t::OPEN_IF_EXISTS, file_access_t::RAW_CONCURRENT );
 
     std::span ioReadBuff = g_pVirtualAllocator->AllocVirtualBlock( 384 * MB, HtCurrentThreadIdx() );
     defer { g_pVirtualAllocator->FreeVirtualBlock( ioReadBuff ); };
 
     HT_ASSERT( IsAlignedToPot( ( u64 ) &ioReadBuff[ 0 ], RAW_DISK_SECTOR_ALIGNMENT ) );
 
+    // NOTE: hpk open func
     hpk_file_header hpkHeader = {};
     {
         u64 readSize = FwdAlignPot( sizeof( hpk_file_header ), RAW_DISK_SECTOR_ALIGNMENT );
-        SysFileRawReadNBytesBlocking( hHpkFile, 0, readSize, ioReadBuff );
+        SysFileRawReadNBytesBlocking( diskAssetStore, 0, readSize, ioReadBuff );
         std::memcpy( &hpkHeader, &ioReadBuff[ 0 ], sizeof( hpk_file_header ) );
     }
 
@@ -352,7 +357,7 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
     auto LmbdReadHpkBuff = [ & ]<TRIVIAL_T T>( u64 dataOffset, u64 elemCount ) HT_LAMBDA_FORCEINLINE -> std::span<T>
     {
         std::span out   = ArenaNewArray<T>( *pGameArena, elemCount );
-        std::span<u8> data = SysFileRawReadNBytesBlocking( hHpkFile, dataOffset, BYTE_COUNT( out ), ioReadBuff );
+        std::span<u8> data = SysFileRawReadNBytesBlocking( diskAssetStore, dataOffset, BYTE_COUNT( out ), ioReadBuff );
         std::ranges::copy( data, ( u8* ) &out[ 0 ] );
 
         return out;
@@ -361,8 +366,6 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
     sectorsSpan     = LmbdReadHpkBuff.operator()<hpk_sector_desc>( hpkHeader.firstSectorsOffsetInBytes, hpkHeader.sectorsCount );
     gpuInstSpan     = LmbdReadHpkBuff.operator()<gpu_instance>( hpkHeader.firstNodeOffsetInBytes, hpkHeader.nodeCount );
     meshDescSpan    = LmbdReadHpkBuff.operator()<hpk_mesh_desc>( hpkHeader.firstMeshDescOffsetInBytes, hpkHeader.meshDescCount );
-
-    diskAssetStore      = hHpkFile;
 }
 
 void helltech::UploadAssets( linear_arena& scratchpadArena )
@@ -387,7 +390,12 @@ void helltech::UploadAssets( linear_arena& scratchpadArena )
         std::span<mesh_upload_req> meshUploads = ArenaNewArray<mesh_upload_req>( *arena, std::size( nodes ) );
         for( auto[ node, req ] : std::views::zip( nodes, meshUploads ) )
         {
-            req = { .hpkMesh = meshDescSpan[ node.meshIdx ], .meshID = node.meshIdx };
+            ioQueue.TryEnqueue(  )
+            req = {
+                .hpkMesh            = meshDescSpan[ node.meshIdx ],
+                .stagingBuffRange   = ,
+                .meshID             = node.meshIdx
+            };
         }
 
         pRI->UploadMeshes( &pJob->hUploadDoneSignal, meshUploads, diskAssetStore, *arena );

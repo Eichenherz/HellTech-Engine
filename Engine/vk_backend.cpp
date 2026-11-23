@@ -297,6 +297,7 @@ static VkSurfaceKHR VkMakeWinSurface( VkInstance vkInst, HINSTANCE hInst, HWND h
 struct vk_device
 {
 	VkPhysicalDeviceProperties  gpuProps;
+	VkDeviceSize                minImportedHostPtrAlignment;
 	VkPhysicalDevice			gpu;
 	VkDevice					logical;
 	u32                         gfxQueueFamIdx;
@@ -319,7 +320,9 @@ static vk_device VkMakeDevice( VkInstance vkInst, VkSurfaceKHR vkSurf )
 
 		VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME,
 		VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME,
-		VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME
+		VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME,
+
+	    VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME
 	};
 
     linear_arena&   scratchPad  = pThreadCtx->scratchArenas[ 0 ];
@@ -330,8 +333,10 @@ static vk_device VkMakeDevice( VkInstance vkInst, VkSurfaceKHR vkSurf )
 	std::span availableDevices = ArenaNewArray<VkPhysicalDevice>( scratchPad, numDevices );
 	VK_CHECK( vkEnumeratePhysicalDevices( vkInst, &numDevices, &availableDevices[ 0 ] ) );
 
+	VkPhysicalDeviceExternalMemoryHostPropertiesEXT extMemHostProps =
+	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT };
 	VkPhysicalDeviceHostImageCopyProperties hostImgCopyProps =
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_PROPERTIES };
+	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_PROPERTIES, &extMemHostProps };
 	VkPhysicalDeviceSubgroupProperties waveProps =
 	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, &hostImgCopyProps };
 	VkPhysicalDeviceVulkan14Properties gpuProps14 = 
@@ -456,13 +461,14 @@ static vk_device VkMakeDevice( VkInstance vkInst, VkSurfaceKHR vkSurf )
 	volkLoadDevice( vkDevice );
 
 	return {
-		.gpuProps				= gpuProps2.properties,
-		.gpu					= gpu,
-		.logical				= vkDevice,
-		.gfxQueueFamIdx			= queueCreateInfos[ 0 ].queueFamilyIndex,
-		.computeQueueFamIdx		= queueCreateInfos[ 1 ].queueFamilyIndex,
-		.transferQueueFamIdx	= queueCreateInfos[ 2 ].queueFamilyIndex,
-		.waveSize				= waveProps.subgroupSize
+		.gpuProps				        = gpuProps2.properties,
+		.minImportedHostPtrAlignment    = extMemHostProps.minImportedHostPointerAlignment,
+		.gpu					        = gpu,
+		.logical				        = vkDevice,
+		.gfxQueueFamIdx			        = queueCreateInfos[ 0 ].queueFamilyIndex,
+		.computeQueueFamIdx		        = queueCreateInfos[ 1 ].queueFamilyIndex,
+		.transferQueueFamIdx	        = queueCreateInfos[ 2 ].queueFamilyIndex,
+		.waveSize				        = waveProps.subgroupSize
 	};
 }
 
@@ -606,10 +612,10 @@ vk_context VkMakeContext( uintptr_t hInst, uintptr_t hWnd, const vk_renderer_con
 	auto setLayouts = std::array{ descSetLayout, pushDescSetLayout };
 
 	return {
-	    .rscDeletionQueue       = { ArenaNewArray<vk_resc_deletion>( *pPersistentArena, 128 ) },
-        .descDeletionQueue      = { ArenaNewArray<vk_desc_deletion>( *pPersistentArena, 128 ) },
+	    .rscDeletionQueue       = borrowed_array{ ArenaNewArray<vk_resc_deletion>( *pPersistentArena, 128 ) },
+        .descDeletionQueue      = borrowed_array{ ArenaNewArray<vk_desc_deletion>( *pPersistentArena, 128 ) },
 		.descBindingSlots		= MOV( bindingSlots ),
-	    .descPendingUpdates     = { ArenaNewArray<vk_descriptor_write>( *pPersistentArena, 1'000 ) },
+	    .descPendingUpdates     = borrowed_array{ ArenaNewArray<vk_descriptor_write>( *pPersistentArena, 1'000 ) },
 		.gfxQueue				= VkCreateQueue<vk_queue_t::GFX>( vkDevice.logical, vkDevice.gfxQueueFamIdx ),
 		.copyQueue				= VkCreateQueue<vk_queue_t::COPY>( vkDevice.logical, vkDevice.transferQueueFamIdx ),
 		.gpuFrameTimeline		= vk_timeline{
@@ -621,6 +627,7 @@ vk_context VkMakeContext( uintptr_t hInst, uintptr_t hWnd, const vk_renderer_con
 		.descSetLayout			= descSetLayout,
 		.descSet				= descSet,
 		.gpuProps				= vkDevice.gpuProps,
+		.minImportedHostPtrAlign= vkDevice.minImportedHostPtrAlignment,
 		.gpu					= vkDevice.gpu,
 		.device					= vkDevice.logical,
 		.inst					= vkInst,
@@ -689,6 +696,67 @@ vk_buffer vk_context::CreateBuffer( const buffer_info& buffInfo )
 	    .alignment      = buffInfo.alignment,
 	    .memProps       = ( VkMemoryPropertyFlags ) buffInfo.memProps
 	};
+}
+
+vk_buffer vk_context::CreateBufferFromExtMem( const buffer_info& buffInfo, std::span<u8> extMem )
+{
+    HT_ASSERT( IsAlignedToPot( ( u64 ) &extMem[ 0 ], minImportedHostPtrAlign ) );
+    VkExternalMemoryBufferCreateInfo extMemBufInfo = {
+        .sType          = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+        .handleTypes    = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+    };
+
+    u32 queueFamIdxCount[] = { gfxQueue.familyIdx, copyQueue.familyIdx };
+    bool isVkConcurrentRsc = VK_SHARING_MODE_CONCURRENT == buffInfo.sharingMode;
+
+    VkBufferCreateInfo bufferCreateInfo = {
+        .sType			        = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .pNext                  = &extMemBufInfo,
+        .size			        = buffInfo.szInBytes,
+        .usage			        = ( VkBufferUsageFlags ) buffInfo.usageFlags,
+        // NOTE: bc we don't have fucking KHR_maintenance9 which allows this
+        .sharingMode	        = buffInfo.sharingMode,
+        .queueFamilyIndexCount  = isVkConcurrentRsc ? ( u32 ) std::size( queueFamIdxCount ) : 0,
+        .pQueueFamilyIndices    = isVkConcurrentRsc ? queueFamIdxCount : nullptr
+    };
+
+    VkBuffer vkBuffer = nullptr;
+    VK_CHECK( vkCreateBuffer( device, &bufferCreateInfo, nullptr, &vkBuffer ) );
+
+    if( buffInfo.name ) { VkDbgNameObj( vkBuffer, device, buffInfo.name ); }
+
+    VkMemoryHostPointerPropertiesEXT hostPtrProps = { VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT };
+    VK_CHECK( vkGetMemoryHostPointerPropertiesEXT( device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+        &extMem[ 0 ], &hostPtrProps ) );
+
+    VkMemoryRequirements buffMemReqs = {};
+    vkGetBufferMemoryRequirements( device, vkBuffer, &buffMemReqs );
+
+    VkImportMemoryHostPointerInfoEXT importInfo = {
+        .sType          = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+        .handleType     = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+        .pHostPointer   = &extMem[ 0 ],
+    };
+
+    VmaAllocationCreateInfo allocCreateInfo = {
+        .requiredFlags  = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+        .memoryTypeBits = hostPtrProps.memoryTypeBits,
+    };
+
+    VmaAllocation       hVmaAlloc = nullptr;
+    VmaAllocationInfo   allocInfo = {};
+    VK_CHECK( vmaAllocateDedicatedMemory( vmaAllocator, &buffMemReqs, &allocCreateInfo, &importInfo, &hVmaAlloc, &allocInfo ) );
+    VK_CHECK( vkBindBufferMemory( device, vkBuffer, allocInfo.deviceMemory, allocInfo.offset ) );
+
+    return {
+        .alloc          = hVmaAlloc,
+        .hndl           = vkBuffer,
+        .sizeInBytes    = bufferCreateInfo.size,
+        .hostVisible    = &extMem[ 0 ],
+        .devicePointer  = ( buffInfo.usageFlags & buffer_usage::BDA ) ? VkGetDevicePtr( device, vkBuffer ) : 0,
+        .alignment      = buffInfo.alignment,
+        .memProps       = ( VkMemoryPropertyFlags ) buffInfo.memProps
+    };
 }
 
 vk_image vk_context::CreateImage( const image_info& imgInfo )

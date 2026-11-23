@@ -78,25 +78,30 @@ void*   ht_os_virtual_alloc( u64 sizeInBytes )
 
 std::span<u8> ht_os_virtual_alloc_mirrored_buffer( u64 mirrorSizeInBytes )
 {
-    HANDLE hFileMapping = CreateFileMappingA( INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
-        ( DWORD ) ( mirrorSizeInBytes >> 32 ), ( DWORD ) mirrorSizeInBytes,
-        nullptr );
+    // NOTE: bc win mappings are aligned to 64kb so we need this for the 2nd mapping
+    u64 mirrorAlignedSzBytes  = FwdAlignPot( mirrorSizeInBytes, OS_RESERVE_PAGE_SIZE_IN_BYTES );
+
+    DWORD lo = ( DWORD ) mirrorAlignedSzBytes;
+    DWORD hi = ( DWORD ) ( mirrorAlignedSzBytes >> 32 );
+    HANDLE hFileMapping = CreateFileMappingA( INVALID_HANDLE_VALUE, nullptr,
+        PAGE_READWRITE, hi, lo, nullptr );
     WIN_CHECK( hFileMapping );
 
     defer { CloseHandle( hFileMapping ); };
 
-    u8* mem = ( u8* ) VirtualAlloc2( nullptr, nullptr, 2 * mirrorSizeInBytes,
+    u8* placeholder = ( u8* ) VirtualAlloc2( nullptr, nullptr, 2 * mirrorAlignedSzBytes,
         MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS,
         nullptr, 0 );
-    WIN_CHECK( mem );
+    WIN_CHECK( placeholder );
 
-    WIN_CHECK( VirtualFree( mem, mirrorSizeInBytes, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER ) );
-    WIN_CHECK( MapViewOfFile3( hFileMapping, nullptr, mem, 0, mirrorSizeInBytes,
+    WIN_CHECK( VirtualFree( placeholder + mirrorAlignedSzBytes, mirrorAlignedSzBytes, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER ) );
+    WIN_CHECK( MapViewOfFile3( hFileMapping, nullptr, placeholder, 0, mirrorAlignedSzBytes,
         MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0 ) );
-    WIN_CHECK( MapViewOfFile3( hFileMapping, nullptr, mem + mirrorSizeInBytes, 0, mirrorSizeInBytes,
-        MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0 ) );
+    WIN_CHECK( MapViewOfFile3( hFileMapping, nullptr, placeholder + mirrorAlignedSzBytes,
+        0, mirrorAlignedSzBytes, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE,
+        nullptr, 0 ) );
 
-    return { mem, 2 * mirrorSizeInBytes };
+    return { placeholder, 2 * mirrorAlignedSzBytes };
 }
 // ---------------------------------------------------------------------------------------------------------------
 
