@@ -54,6 +54,14 @@ concept TRIVIAL_T = std::is_trivially_destructible_v<T> && std::is_trivially_cop
 template<typename T>
 consteval T BitCount() { return sizeof( T ) * 8; }
 
+struct byte_range
+{
+    u64 offset  = 0;
+    u64 size    = 0;
+
+    bool operator==( const byte_range& ) const = default;
+};
+
 #else
 
 typedef uint16_t    u16;

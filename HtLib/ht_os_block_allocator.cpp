@@ -1,7 +1,7 @@
 #include <ht_core_types.h>
 
-#include "ht_memory.h"
-#include "ht_math.h"
+#include <ht_memory.h>
+#include <ht_math.h>
 
 #include <ranges>
 #include <System/sys_sync.h>
@@ -142,10 +142,10 @@ ht_virtual_allocator HtMakeVirtualAllocator()
 
 void HtInitMemorySystem()
 {
-    static bool notInit = true;
-    HT_ASSERT( ( nullptr == g_pVirtualAllocator ) && notInit ); // TODO: this assert must always be there
+    static bool notInit     = true;
+    HT_ASSERT( ( nullptr == g_pVirtualAllocator ) && notInit ); // NOTE: this assert must always be there
 
-    g_htVirtualAllocator = HtMakeVirtualAllocator();
-    g_pVirtualAllocator = &g_htVirtualAllocator;
-    notInit = false;
+    g_htVirtualAllocator    = HtMakeVirtualAllocator();
+    g_pVirtualAllocator     = &g_htVirtualAllocator;
+    notInit                 = false;
 }

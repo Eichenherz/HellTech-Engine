@@ -10,7 +10,10 @@
 #include <ht_core_types.h>
 #include <ht_utils.h>
 
-constexpr u64 OS_COMMIT_PAGE_SIZE_IN_BYTES	= 4096;
+#include <ht_array.h>
+#include <ht_intrusive_list.h>
+
+constexpr u64 OS_COMMIT_PAGE_SIZE_IN_BYTES	= 4 << 10;
 constexpr u64 OS_RESERVE_PAGE_SIZE_IN_BYTES	= 64 << 10;
 // NOTE: on win user takes 0 to this and kernel takes the rest of tha range
 constexpr u64 OS_USER_MAX_ADDR              = 0x00007ffffffeffff;
@@ -81,6 +84,46 @@ struct ht_virtual_allocator
 };
 
 void HtInitMemorySystem();
+
 extern ht_virtual_allocator* g_pVirtualAllocator;
+
+constexpr u64 HT_SZ_CLS_TABLE[] = {
+    16, 20, 24, 28,
+    32, 40, 48, 56,
+    64, 80, 96, 112,
+    128, 160, 192, 224,
+    256, 320, 384, 448,
+    512, 640, 768, 896,
+    1024, 1280, 1536, 1792,
+    2048, 2560, 3072, 3584,
+    4096, 5120, 6144, 7168,
+    8192, 10240, 12288, 14336,
+    16384, 20480, 24576, 28672,
+    32768,
+};
+
+struct ht_size_class_metadata final : ht_intrusive_link
+{
+    static constexpr u64 COUNTS_BIT_WIDTH       = 16;
+
+    static_assert( ( 1ull << COUNTS_BIT_WIDTH ) >= ( BLOCK_SZ_IN_BYTES / HT_SZ_CLS_TABLE[ 0 ] ) );
+
+    u64     liveSlots       : COUNTS_BIT_WIDTH  = 0;
+    u64     offsetInElems   : COUNTS_BIT_WIDTH  = 0;
+    u64     sizeClassIdx    : 8                 = ~0ull;
+    u64     parentThreadIdx : 24                = ~0ull;
+    void*   pFreeHead                           = nullptr;
+};
+
+struct ht_thread_alloc_ctx
+{
+    using ht_page_list = ht_intrusive_list<ht_size_class_metadata>;
+
+    ht_page_list            szClsLists[ std::size( HT_SZ_CLS_TABLE ) ]  = {};
+    inline_array<void*, 4>  freeBlockStack                              = {};
+
+    void*   Alloc( u64 reqSzInBytes );
+    void    Free( void* hAlloc );
+};
 
 #endif // !HT_MEMORY_H

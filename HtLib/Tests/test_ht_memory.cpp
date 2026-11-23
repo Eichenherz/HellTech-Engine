@@ -14,7 +14,7 @@
 
 #include <ht_memory.h>
 // NOTE: included, not linked — GetBinAt and friends are file local. CMake drops the TU.
-#include <ht_allocator.cpp>
+#include <ht_os_block_allocator.cpp>
 
 #include <Windows.h>
 

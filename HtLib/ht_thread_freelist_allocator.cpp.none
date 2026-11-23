@@ -1,0 +1,78 @@
+#include <ht_memory.h>
+#include <System/sys_thread.h>
+
+constexpr u64 HT_SZ_CLS_SUBCLASSES_NUM  = 4;
+constexpr u64 MIN_LOG2                  = std::countr_zero( HT_SZ_CLS_TABLE[ 0 ] );
+constexpr u64 MAX_LOG2                  = std::countr_zero( HT_SZ_CLS_TABLE[ std::size( HT_SZ_CLS_TABLE ) - 1 ] );
+
+constexpr u64 HtGetSizeClassIdx( u64 reqSzInBytes )
+{
+    u64 servableReq     = std::max( reqSzInBytes, 16ull );
+    u64 floorReqLog2    = std::clamp( Log2Floor( servableReq ), MIN_LOG2, MAX_LOG2 );
+    u64 perIntervalStep = ( 1ull << floorReqLog2 ) / HT_SZ_CLS_SUBCLASSES_NUM; // NOTE: will compile to shift if pow2
+    u64 subClsResidue   = servableReq - ( 1ull << floorReqLog2 );
+    u64 subClassIdx     = ( subClsResidue + perIntervalStep - 1 ) / perIntervalStep;
+    return ( floorReqLog2 - MIN_LOG2 ) * HT_SZ_CLS_SUBCLASSES_NUM + subClassIdx;
+}
+
+void* ht_thread_alloc_ctx::Alloc( u64 reqSzInBytes )
+{
+    if( reqSzInBytes > HT_SZ_CLS_TABLE[ std::size( HT_SZ_CLS_TABLE ) - 1 ] ) [[ unlikely ]]
+    {
+        return &g_pVirtualAllocator->AllocVirtualBlock( reqSzInBytes, GetThreadIdx() )[ 0 ];
+    }
+
+    u64 szClsIdx        = HtGetSizeClassIdx( reqSzInBytes );
+    u64 szClsSzBytes    = HT_SZ_CLS_TABLE[ szClsIdx ];
+    u64 slotsOffset     = FwdAlignGeneric( sizeof( ht_size_class_metadata ), szClsSzBytes );
+
+    ht_page_list& thisSzCls = szClsLists[ szClsIdx ];
+    ht_size_class_metadata* currentPage = thisSzCls.back();
+
+    bool isListEmpty    = !currentPage;
+    bool isPageFull     = !isListEmpty && !currentPage->pFreeHead
+        && ( slotsOffset + ( szClsSzBytes * ( currentPage->offsetInElems + 1 ) ) > BLOCK_SZ_IN_BYTES );
+    if( isListEmpty || isPageFull ) [[ unlikely ]]
+    {
+        void* newPage = std::size( freeBlockStack ) ? freeBlockStack.pop_back() :
+            &g_pVirtualAllocator->AllocVirtualBlock( BLOCK_SZ_IN_BYTES, GetThreadIdx() )[ 0 ];
+
+        currentPage = thisSzCls.push_back( new ( newPage ) ht_size_class_metadata{ .sizeClassIdx = szClsIdx } );
+    }
+
+    ++currentPage->liveSlots;
+
+    if( currentPage->pFreeHead )
+    {
+        return std::exchange( currentPage->pFreeHead, *( void** ) currentPage->pFreeHead );
+    }
+    return ( u8* ) currentPage + slotsOffset + ( szClsSzBytes * currentPage->offsetInElems++ );
+}
+
+void ht_thread_alloc_ctx::Free( void* hAlloc )
+{
+    u64 pageStart = ( ( u8* ) hAlloc - g_pVirtualAllocator->pMemBase ) & ~( BLOCK_SZ_IN_BYTES - 1 );
+
+    if( 0 == pageStart ) [[ unlikely ]]
+    {
+        return g_pVirtualAllocator->FreeVirtualBlock( { ( u8* ) freePage, BLOCK_SZ_IN_BYTES } );;
+    }
+
+    ht_size_class_metadata* parentPage = ( ht_size_class_metadata* ) ( g_pVirtualAllocator->pMemBase + pageStart );
+
+    if( 0 == --parentPage->liveSlots ) [[ unlikely ]]
+    {
+        void* freePage = szClsLists[ parentPage->sizeClassIdx ].erase( parentPage );
+        if( freeBlockStack.capacity() == std::size( freeBlockStack ) ) [[ unlikely ]]
+        {
+            return g_pVirtualAllocator->FreeVirtualBlock( { ( u8* ) freePage, BLOCK_SZ_IN_BYTES } );
+        }
+        freeBlockStack.push_back( freePage );
+        return;
+    }
+
+    *( void** ) hAlloc = std::exchange( parentPage->pFreeHead, hAlloc );
+
+    // TODO: maybe we'd need to "refresh" the free list at some point ?
+    // ie: we have freed a lot of stuff from an earlier page but it's not the last now
+}
