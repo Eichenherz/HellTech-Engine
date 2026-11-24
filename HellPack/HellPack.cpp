@@ -276,8 +276,7 @@ static void HpkProcessMeshesParallelJob(
     std::string_view                        scratchDir,
     std::span<const sys_path>               glbFilePaths,
     std::span<virtual_array<raw_node>>      hpkNodes,
-    std::span<virtual_array<hpk_mesh_desc>> hpkMeshes,
-    std::span<virtual_array<gpu_meshlet>>   hpkMlts
+    std::span<virtual_array<hpk_mesh_desc>> hpkMeshes
 ) {
     constexpr u64 NLOD = MAX_LOD_LEVELS_COUNT;
 
@@ -302,7 +301,6 @@ static void HpkProcessMeshesParallelJob(
 
         virtual_array<raw_node>&        outNodes    = hpkNodes[ currJobIdx ];
         virtual_array<hpk_mesh_desc>&   outMeshes   = hpkMeshes[ currJobIdx ];
-        virtual_array<gpu_meshlet>&     outMlts     = hpkMlts[ currJobIdx ];
 
         hpk_file_buffer fileBuffs[ NLOD ] = {
             { sys_path{ "{}\\__blob_{}_lod_{}.hpk", scratchDir, currJobIdx, 0 } },
@@ -335,19 +333,16 @@ static void HpkProcessMeshesParallelJob(
                 auto memScope2 = scoped_arena{ outArena };
 
                 hpk_quantized_lod quantLod = HpkQuantizeLODLevel( mLod.meshlets, memScope2 );
-
-                u64 currentPayloadOffset = fileBuff.WriteBlocking( quantLod.payload );
+                u64 currentOffset = fileBuff.WriteBlocking( AsBytes( quantLod.meshlets ) );
+                fileBuff.WriteBlocking( quantLod.payload );
 
                 HT_ASSERT( std::size( quantLod.meshlets ) < ( 1 << 17 ) );
 
                 lodInfo = {
-                    .firstMltOffestInBytes  = BYTE_COUNT( outMlts ),
-                    .mltCount               = std::size( quantLod.meshlets ),
-                    .payloadBeginInBytes    = currentPayloadOffset,
-                    .payloadSize            = std::size( quantLod.payload )
+                    .dataBeginInBytes   = currentOffset,
+                    .mltCount           = std::size( quantLod.meshlets ),
+                    .payloadSize        = std::size( quantLod.payload )
                 };
-
-                outMlts.append_range( quantLod.meshlets );
             }
 
             float4 lodErrs = { FLT_MAX, FLT_MAX, FLT_MAX, FLT_MAX };
@@ -449,13 +444,11 @@ i32 main( i32 argc, char** argv  )
 
         auto hpkNodes   = std::vector<virtual_array<raw_node>>( fileCount );
         auto hpkMeshes  = std::vector<virtual_array<hpk_mesh_desc>>( fileCount );
-        auto hpkMlts    = std::vector<virtual_array<gpu_meshlet>>( fileCount );
-        for( auto[ n, m, mlt ]
-            : std::views::zip( hpkNodes, hpkMeshes, hpkMlts ) )
+        for( auto[ n, m ]
+            : std::views::zip( hpkNodes, hpkMeshes ) )
         {
             n   = {{ 1 * GB }};
             m   = {{ 1 * GB }};
-            mlt = {{ 1 * GB }};
         }
 
         auto tmpDir = sys_path{ "{}\\tmpDir", dir };
@@ -474,7 +467,7 @@ i32 main( i32 argc, char** argv  )
             for( u64 _ : std::views::iota( 0u, g_ThreadCount ) )
             {
                 workers.emplace_back( HpkProcessMeshesParallelJob, tmpDir, std::span{ glbFilePaths },
-                    std::span{ hpkNodes }, std::span{ hpkMeshes }, std::span{ hpkMlts } );
+                    std::span{ hpkNodes }, std::span{ hpkMeshes } );
             }
         }
 
@@ -502,26 +495,13 @@ i32 main( i32 argc, char** argv  )
                 {
                     hpk_lod_desc& lod = mesh.lods[ lodIdx ];
                     if( 0 == lod.mltCount ) continue; // NOTE: bc once we hit "0" lod we're done basically
-                    lod.payloadBeginInBytes += fileOffsetInBytes;
+                    lod.dataBeginInBytes += fileOffsetInBytes;
                 }
             }
         }
 
-        std::vector<gpu_meshlet>    meshletsVec = HpkFlattenAndRelease( MOV( hpkMlts ) );
         std::vector<hpk_mesh_desc>  meshDescVec = HpkFlattenAndRelease( MOV( hpkMeshes ) );
         std::vector<raw_node>       rawNodes    = HpkFlattenAndRelease( MOV( hpkNodes ) );
-
-        // TODO: revisit
-        u64 firstMltOffsetBytes = hpkFileOut.cursor;
-        for( hpk_mesh_desc& mesh : meshDescVec )
-        {
-            for( hpk_lod_desc& lod : mesh.lods )
-            {
-                if( 0 == lod.mltCount ) continue;
-                lod.firstMltOffestInBytes = firstMltOffsetBytes;
-                firstMltOffsetBytes += lod.mltCount * sizeof( gpu_meshlet );
-            }
-        }
 
         HT_ASSERT( std::size( meshDescVec ) < u64( ~0u ) );
 
@@ -546,7 +526,6 @@ i32 main( i32 argc, char** argv  )
         }
 
         // NOTE: DO NOT MOVE THE ORDER !!!!! otherwise the offset code breaks
-        u64 meshletsOffset  = hpkFileOut.WriteBlocking( AsBytes( meshletsVec ) );
         u64 meshDescOffset  = hpkFileOut.WriteBlocking( AsBytes( meshDescVec ) );
 
         u64 nodesOffset     = hpkFileOut.WriteBlocking( AsBytes( renderNodes ) );
@@ -565,10 +544,7 @@ i32 main( i32 argc, char** argv  )
             .nodeCount                  = std::size( renderNodes ),
 
             .firstMeshDescOffsetInBytes = meshDescOffset,
-            .meshDescCount              = std::size( meshDescVec ),
-
-            .firstMeshletsOffsetInBytes = meshletsOffset,
-            .meshletsCount              = std::size( meshletsVec )
+            .meshDescCount              = std::size( meshDescVec )
         };
 
         hpkFileOut.RewindTo( 0 );

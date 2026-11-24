@@ -66,7 +66,7 @@ std::span<u8> SysReadWholeFile( const char* path, arena_t auto& arena );
 
 
 
-void* SysMakeIoRing( u64 maxRequests, void* hFile, std::span<u8> readBuffer );
+void* SysMakeIoRing( void* hFile, std::span<u8> readBuffer );
 
 bool SysTryPushIoRingRequest(
     void*   hIORing,

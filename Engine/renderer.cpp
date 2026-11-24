@@ -3,7 +3,6 @@
 #include <vulkan.h>
 
 #include <Volk/volk.h>
-#include <offsetAllocator.hpp>
 
 #include <string.h>
 #include <string_view>
@@ -32,8 +31,6 @@
 #include <System/sys_disk_io.h>
 
 #include <hell_pack.h>
-
-using offset_alloc_t = OffsetAllocator::Allocation;
 
 struct offset_allocator_t
 {
@@ -1562,19 +1559,6 @@ struct fwd_pass
 	}
 };
 
-struct ht_lod_alloc
-{
-    offset_alloc_t  meshlets;
-    offset_alloc_t  payload;
-};
-
-struct ht_mesh_alloc
-{
-    ht_lod_alloc    hLodAllocs[ MAX_LOD_LEVELS_COUNT ] = {};
-    u32             meshID      = -1;
-    u32             refCount    = 0;
-};
-
 struct virtual_frame
 {
 	VkSemaphore     canGetImgSema;
@@ -1583,8 +1567,6 @@ struct virtual_frame
 	vk_buffer       gpuMeshRefs; // NOTE: this does the gpuMeshRefs[ node.meshId ] -----> meshDesc
     vk_buffer       gpuMeshTable;
 	vk_buffer       gpuInstances;
-    // TODO: delete
-	desc_hndl32     viewDataIdx;
 };
 
 static virtual_frame MakeVirtualFrame(
@@ -1635,9 +1617,7 @@ static virtual_frame MakeVirtualFrame(
 		.viewData			= viewData,
 	    .gpuMeshRefs        = gpuMeshRefs,
 	    .gpuMeshTable       = gpuMeshTable,
-		.gpuInstances		= gpuInstances,
-
-		.viewDataIdx		= pVkCtx->AllocDescriptorIdx( viewData )
+		.gpuInstances		= gpuInstances
 	};
 }
 
@@ -1659,14 +1639,10 @@ struct renderer_context final : renderer_interface
 	fwd_pass								        fwdPass;
 
 	soa_slot_array<ht_mesh_alloc, gpu_mesh>         meshTable;
-    using HMESH32 = decltype( meshTable )::hndl_t;
-
-    std::span<HMESH32>                              cpuMeshRefs;
 
 	std::array<virtual_frame, MAX_FIF>	            vrtFrames;
 
 	vk_buffer                                       ownedStagingBuff;
-    vk_buffer                                       externalStagingBuff;
 
     vk_buffer                                       megaGpuPayloadBuff;
 	vk_buffer                                       megaGpuMeshletBuff;
@@ -1692,7 +1668,7 @@ struct renderer_context final : renderer_interface
 	const u32								        framesInFlight = MAX_FIF;
 
 
-	void            InitBackend( u64 hInst, u64 hWnd, std::span<u8> stagingBufferHostMem ) override;
+	void            InitBackend( u64 hInst, u64 hWnd ) override;
 
 	bool            PollJobCompletion( atomic_u64* hJobDoneSignal ) override
 	{
@@ -1703,6 +1679,7 @@ struct renderer_context final : renderer_interface
 	    return VkGetTimelineSemaValue( pVkCtx->device, pVkCtx->copyQueue.timelineSema ) >=
 	        SysAtomicRead64<sys_fence_t::ACQ>( hJobDoneSignal );
 	}
+	HMESH32         AllocMeshSlot( const hpk_mesh_desc& hpkMesh ) override;
 	void            UploadMeshes( atomic_u64* hJobDoneSignal, std::span<const mesh_upload_req> meshAssets,
 	                                void* diskAssetStore, linear_arena& arena ) override;
 
@@ -1712,7 +1689,7 @@ struct renderer_context final : renderer_interface
     {
 	    std::ranges::copy( frameData.views, ( view_data* ) thisVFrame.viewData.hostVisible );
 	    std::ranges::copy( meshTable.get<gpu_mesh>(), ( gpu_mesh* ) thisVFrame.gpuMeshTable.hostVisible );
-	    std::ranges::copy( cpuMeshRefs, ( HMESH32* ) thisVFrame.gpuMeshRefs.hostVisible );
+	    std::ranges::copy( frameData.cpuMeshRefs, ( HMESH32* ) thisVFrame.gpuMeshRefs.hostVisible );
 	    std::ranges::copy( frameData.instances, ( gpu_instance* ) thisVFrame.gpuInstances.hostVisible );
 
 	    return /* numValidInstances */ ( u32 ) std::size( frameData.instances );
@@ -1750,7 +1727,7 @@ struct renderer_context final : renderer_interface
 
 renderer_interface* MakeRenderer( linear_arena& arena ) { return ArenaNew<renderer_context>( arena ); }
 
-void renderer_context::InitBackend( u64 hInst, u64 hWnd, std::span<u8> stagingBufferHostMem )
+void renderer_context::InitBackend( u64 hInst, u64 hWnd )
 {
 	config = { .renderWidth = SCREEN_WIDTH, .renderHeight = SCREEN_HEIGHT };
 
@@ -1771,25 +1748,13 @@ void renderer_context::InitBackend( u64 hInst, u64 hWnd, std::span<u8> stagingBu
     meshTable = decltype( meshTable ){ *pGameArena, MAX_MESHES_IN_SCENE };
     static_assert( HMESH32::MAX_IDX > MAX_MESHES_IN_SCENE );
 
-    // NOTE: this serves as a CPU dupe for our mesh refs;  u32 idxOfMeshDesc = meshRefs[ node.meshID ];
-    cpuMeshRefs = ArenaNewArray<HMESH32>( *pGameArena, MAX_MESHES_CAP );
-    std::ranges::fill( cpuMeshRefs, HMESH32{} );
-
 
 	ownedStagingBuff = pVkCtx->CreateBuffer( {
 		.name		    = "OwnedStagingBuff",
 		.usageFlags	    = buffer_usage::XFER_SRC,
-		.szInBytes	    = 8 * MB,
+		.szInBytes	    = 128 * MB,
 		.memProps	    = buffer_mem_props::STAGING
 	} );
-
-    externalStagingBuff = pVkCtx->CreateBufferFromExtMem( {
-        .name		    = "ExternalStagingBuff",
-        .usageFlags	    = buffer_usage::XFER_SRC,
-        .szInBytes	    = std::size( stagingBufferHostMem ),
-        .memProps	    = buffer_mem_props::STAGING,
-        .alignment      = RAW_DISK_SECTOR_ALIGNMENT // NOTE: this is necessary if we use this as the io ring dst too
-    }, stagingBufferHostMem );
 
     megaGpuPayloadBuff = pVkCtx->CreateBuffer( {
         .name			= "MegaGpuPayloadBuff",
@@ -1837,6 +1802,47 @@ void renderer_context::InitBackend( u64 hInst, u64 hWnd, std::span<u8> stagingBu
 	}
 }
 
+HMESH32 renderer_context::AllocMeshSlot( const hpk_mesh_desc& hpkMesh )
+{
+    const u64 lodIdx = hpkMesh.lods[ 1 ].mltCount ? 1 : 0;
+    const hpk_lod_desc& hpkLodLevel = hpkMesh.lods[ lodIdx ];
+
+    ht_lod_alloc lodAllocs[ MAX_LOD_LEVELS_COUNT ] = {};
+    std::memset( lodAllocs, 0, BYTE_COUNT( lodAllocs ) );
+    lodAllocs[ lodIdx ] = {
+        .meshlets   = meshletAllocator.Alloc( ( u32 ) ( hpkLodLevel.mltCount * sizeof( gpu_meshlet ) ) ),
+        .payload    = payloadAllocator.Alloc( ( u32 ) hpkLodLevel.payloadSize )
+    };
+
+    // TODO: move in the offset allocator and type it ?
+    HT_ASSERT( !( lodAllocs[ lodIdx ].meshlets.offset % sizeof( gpu_meshlet ) ) );
+
+    ht_mesh_alloc meshAlloc = {
+        .hLodAllocs = { lodAllocs[ 0 ], lodAllocs[ 1 ], lodAllocs[ 2 ], lodAllocs[ 3 ] }
+    };
+
+    gpu_mesh meshWLODs = {
+        .lod4Err    = hpkMesh.lodErrs,
+        .aabbMin    = hpkMesh.aabbMin,
+        .aabbMax    = hpkMesh.aabbMax,
+        .lods       = {
+            gpu_mesh_lod{
+                .payloadStartInBytes    = meshAlloc.hLodAllocs[ 0 ].payload.offset,
+                .firstMlt               = meshAlloc.hLodAllocs[ 0 ].meshlets.offset / ( u32 ) sizeof( gpu_meshlet ),
+                .mltCount               = ( 0 == lodIdx ) ? ( u32 ) hpkLodLevel.mltCount : 0u
+            },
+            gpu_mesh_lod{
+                .payloadStartInBytes    = meshAlloc.hLodAllocs[ 1 ].payload.offset,
+                .firstMlt               = meshAlloc.hLodAllocs[ 1 ].meshlets.offset / ( u32 ) sizeof( gpu_meshlet ),
+                .mltCount               = ( 1 == lodIdx ) ? ( u32 ) hpkLodLevel.mltCount : 0u
+            },
+            gpu_mesh_lod{},
+            gpu_mesh_lod{}
+        }
+    };
+	return meshTable.push_entry( meshAlloc, meshWLODs );
+}
+
 // NOTE: we are keeping all baked stuff relative so now, when uploading, we assign new offsets at the lod level
 void renderer_context::UploadMeshes(
 	atomic_u64*					        hJobDoneSignal,
@@ -1846,89 +1852,28 @@ void renderer_context::UploadMeshes(
 ) {
 	auto    tempArena       = scoped_arena{ arena };
 
-	auto    stagingArray    = borrowed_array{ FromBytes<ht_disk_sector>( GetDmaBuffer() ) };
+    auto    stagingBuff     = borrowed_array{ HostView( ownedStagingBuff ) };
 
     u64     uploadsCount    = MAX_LOD_LEVELS_COUNT * std::size( meshUploadReqs );
 	auto    mltRegionCopies = borrowed_array{ ArenaNewArray<VkBufferCopy2>( tempArena, uploadsCount ) };
     auto    pldRegionCopies = borrowed_array{ ArenaNewArray<VkBufferCopy2>( tempArena, uploadsCount ) };
 
-	auto LmbdCopyScaffolding = [ & ] ( u64 offset, u64 szBytes, u64 dstOffset ) -> VkBufferCopy2
-    {
-	    constexpr u64 SEC_ALIGNMENT = alignof( decltype( stagingArray )::value_type );
-
-	    u64 secCount = ( offset % SEC_ALIGNMENT + szBytes + SEC_ALIGNMENT - 1 ) / SEC_ALIGNMENT;
-	    u64 firstSec = stagingArray.grow_by( secCount );
-
-	    std::span<u8> srcMltSpan = SysFileRawReadNBytesBlocking( diskAssetStore, offset, szBytes,
-	        AsBytesWritable( std::span{ &stagingArray[ firstSec ], secCount } ) );
-
-		return MakeVkBufferCopy2( &srcMltSpan[ 0 ] - ( u8* ) &stagingArray[ 0 ], dstOffset, szBytes );
-	};
-
-	for( const auto&[ hpkMesh, meshID ] : meshUploadReqs )
+	for( const mesh_upload_req& meshUpload : meshUploadReqs )
 	{
-	    if( HMESH32{} != cpuMeshRefs[ meshID ] )
-	    {
-	        auto& refHtMeshAlloc = meshTable.get<ht_mesh_alloc>( cpuMeshRefs[ meshID ] );
-	        refHtMeshAlloc.refCount++;
-	        continue;
-	    }
+	    const u64 lodIdx = meshUpload.hpkMesh.lods[ 1 ].mltCount ? 1 : 0;
+	    const ht_lod_alloc& hLodAlloc = meshTable.get<ht_mesh_alloc>( meshUpload.hGpuMesh ).hLodAllocs[ lodIdx ];
+	    const hpk_lod_desc& hpkLod = meshUpload.hpkMesh.lods[ lodIdx ];
+	    u64 mltSzInBytes = hpkLod.mltCount * sizeof( gpu_meshlet );
 
-	    ht_lod_alloc lodAllocs[ MAX_LOD_LEVELS_COUNT ] = {};
-	    // NOTE: BC OffsetAllocator's default alloc is NOT zero
-	    std::memset( lodAllocs, 0, BYTE_COUNT( lodAllocs ) );
-	    for( const auto[ hpkLod, hLodAlloc ] : std::views::zip( hpkMesh.lods, lodAllocs ) )
-	    {
-	        if( 0 == hpkLod.mltCount ) break; // NOTE: in this scheme 0 means end-of LOD chain
+	    u64 mltStagingOffset = std::size( stagingBuff );
+	    stagingBuff.append_range( std::span{ &g_pIOQueue->readRingBuff[ meshUpload.srcDataByteRange.offset ],
+	        meshUpload.srcDataByteRange.size } );
+	    u64 pldStagingOffset = mltStagingOffset + mltSzInBytes;
 
-	        hLodAlloc = {
-	            .meshlets   = meshletAllocator.Alloc( ( u32 ) ( hpkLod.mltCount * sizeof( gpu_meshlet ) ) ),
-                .payload    = payloadAllocator.Alloc( ( u32 ) hpkLod.payloadSize )
-            };
-
-	        // TODO: move in the offset allocator and type it ?
-	        HT_ASSERT( !( hLodAlloc.meshlets.offset % sizeof( gpu_meshlet ) ) );
-
-	        mltRegionCopies.push_back( LmbdCopyScaffolding( hpkLod.firstMltOffestInBytes,
-                hpkLod.mltCount * sizeof( gpu_meshlet ), hLodAlloc.meshlets.offset ) );
-	        pldRegionCopies.push_back( LmbdCopyScaffolding( hpkLod.payloadBeginInBytes,
-	            hpkLod.payloadSize, hLodAlloc.payload.offset ) );
-	    }
-
-	    ht_mesh_alloc meshAlloc = {
-	        .hLodAllocs = { lodAllocs[ 0 ], lodAllocs[ 1 ], lodAllocs[ 2 ], lodAllocs[ 3 ] },
-            .refCount   = 1
-        };
-
-	    gpu_mesh meshWLODs = {
-	        .lod4Err    = hpkMesh.lodErrs,
-            .aabbMin    = hpkMesh.aabbMin,
-            .aabbMax    = hpkMesh.aabbMax,
-            .lods       = {
-                gpu_mesh_lod{
-                    .payloadStartInBytes    = meshAlloc.hLodAllocs[ 0 ].payload.offset,
-                    .firstMlt               = meshAlloc.hLodAllocs[ 0 ].meshlets.offset / ( u32 ) sizeof( gpu_meshlet ),
-                    .mltCount               = ( u32 ) hpkMesh.lods[ 0 ].mltCount
-                },
-                gpu_mesh_lod{
-                    .payloadStartInBytes    = meshAlloc.hLodAllocs[ 1 ].payload.offset,
-                    .firstMlt               = meshAlloc.hLodAllocs[ 1 ].meshlets.offset / ( u32 ) sizeof( gpu_meshlet ),
-                    .mltCount               = ( u32 ) hpkMesh.lods[ 1 ].mltCount
-                },
-                gpu_mesh_lod{
-                    .payloadStartInBytes    = meshAlloc.hLodAllocs[ 2 ].payload.offset,
-                    .firstMlt               = meshAlloc.hLodAllocs[ 2 ].meshlets.offset / ( u32 ) sizeof( gpu_meshlet ),
-                    .mltCount               = ( u32 ) hpkMesh.lods[ 2 ].mltCount
-                },
-                gpu_mesh_lod{
-                    .payloadStartInBytes    = meshAlloc.hLodAllocs[ 3 ].payload.offset,
-                    .firstMlt               = meshAlloc.hLodAllocs[ 3 ].meshlets.offset / ( u32 ) sizeof( gpu_meshlet ),
-                    .mltCount               = ( u32 ) hpkMesh.lods[ 3 ].mltCount
-                }
-            }
-	    };
-
-	    cpuMeshRefs[ meshID ] = meshTable.push_entry( meshAlloc, meshWLODs );
+	    mltRegionCopies.push_back( MakeVkBufferCopy2( mltStagingOffset,
+	        hLodAlloc.meshlets.offset, mltSzInBytes ) );
+	    pldRegionCopies.push_back( MakeVkBufferCopy2( pldStagingOffset,
+	        hLodAlloc.payload.offset, hpkLod.payloadSize ) );
 	}
 
 	vk_command_buffer copyCmdBuff = pVkCtx->AllocateCmdBufferForQueue( vk_queue_t::COPY );
@@ -2087,14 +2032,14 @@ void renderer_context::HostFrames( const frame_data& frameData, linear_arena& sc
 
 	// TODO: upload the actual aabbs
 	// NOTE: these are conditional
-	dbgPass.AssembleCPUInstanceBuffer( frameData.frustTransf, frameData.dbgDrawFlags.dbgDraw,
+	dbgPass.AssembleCPUInstanceBuffer( frameData.frustMatrix, frameData.dbgDrawFlags.dbgDraw,
 		frameData.dbgDrawFlags.freezeMainView );
 	ht_img_layout_transition colorToDraw = {
 		colorTarget, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL
 	};
 	thisCmdBuff.CmdBarrier( HT_SYNC_EXEC_MASK_COMP_SRC, HT_SYNC_EXEC_MASK_GFX,
 		HT_SYNC_CACHE_FLUSH_MASK_SHADER, HT_SYNC_CACHE_INVAL_MASK_GFX, colorToDraw );
-	dbgPass.DbgDrawWireframeCPU( thisCmdBuff, colorTarget, thisVFrame.viewDataIdx );
+	dbgPass.DbgDrawWireframeCPU( thisCmdBuff, colorTarget, {} ); // TODO: patch this
 
 	thisCmdBuff.CmdBarrier( HT_SYNC_EXEC_MASK_GFX, HT_SYNC_EXEC_MASK_GFX,
 		HT_SYNC_CACHE_FLUSH_MASK_COL_TARGET, HT_SYNC_CACHE_INVAL_MASK_COL_TARGET );

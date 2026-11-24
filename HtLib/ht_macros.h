@@ -104,6 +104,8 @@ struct name { __VA_ARGS__ };                                                    
 constexpr u64 name##_LAYOUT_HASH = MurmurHash64( #name "{" #__VA_ARGS__ "}" )       \
     ^ SplitmixHash64( ( u64( sizeof( name ) ) << 32 ) | u64( alignof( name ) ) )
 
+#define RAW_TYPE( x ) std::remove_cvref_t<std::remove_pointer_t<std::remove_cvref_t<decltype( x )>>>
+
 #endif
 
 #endif // !HT_MACROS_H

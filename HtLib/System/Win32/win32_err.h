@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef __WIN32_ERR_H__
-#define __WIN32_ERR_H__
+#ifndef WIN32_ERR_H
+#define WIN32_ERR_H
 
 #include "DEFS_WIN32_NO_BS.h"
 #include <Windows.h>
@@ -34,7 +34,7 @@ inline void Win32WriteLastErr( LPTSTR lpsLineFile )
 
 #define WIN_CHECK( winExpr )												\
 do{																			\
-    constexpr char WIN_ERR_STR[] = RUNTIME_ERR_LINE_FILE_STR"\nERR: ";		\
+    constexpr char WIN_ERR_STR[] = RUNTIME_ERR_LINE_FILE_STR"\nWIN_ERR: ";	\
     if( !bool( winExpr ) )													\
     {																		\
         Win32WriteLastErr( ( LPSTR ) WIN_ERR_STR );							\
@@ -42,4 +42,4 @@ do{																			\
     }																		\
 }while( 0 )
 
-#endif // !__WIN32_ERR_H__
+#endif // !WIN32_ERR_H

@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef __HT_CULLING_H__
-#define __HT_CULLING_H__
+#ifndef HT_CULLING_H
+#define HT_CULLING_H
 
 #include "ht_hlsl_math.h"
 
@@ -175,8 +175,10 @@ u32x2 ComputeDesiredAndAvailableLODs( in float3 errSqLod3, float threshold, u32 
 	// NOTE: bc LOD0.err is always 0.0f and false == 0.0f < 0.0f
     u32 errMask     = 1u | dot( u32x3( errSqLod3 < threshold ), u32x3( 2, 4, 8 ) );
     u32 desired     = firstbithigh( errMask );
-    u32 resident    = firstbithigh( errMask & residencyMask );
+    //u32 resident    = firstbithigh( errMask & residencyMask );
+    u32 residentOk  = errMask & residencyMask;
+    u32 resident    = residentOk ? firstbithigh( residentOk ) : firstbitlow( residencyMask );
 	return u32x2( resident, desired );
 }
 
-#endif // !__HT_CULLING_H__
+#endif // !HT_CULLING_H

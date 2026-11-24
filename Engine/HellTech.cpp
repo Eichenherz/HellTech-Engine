@@ -13,8 +13,6 @@
 #include "im_gui.h"
 
 
-
-
 //==================CONSTEXPR===================//
 constexpr float YAW_SIGN   = FSignOf( ht::dot( ht::cross( WORLD_UP,    WORLD_FWD ), -WORLD_LEFT ) );
 constexpr float PITCH_SIGN = FSignOf( ht::dot( ht::cross( -WORLD_LEFT, WORLD_FWD ), -WORLD_UP ) );
@@ -25,6 +23,7 @@ static linear_arena g_GameArena     = {};
 static linear_arena g_DebugArena    = {};
 linear_arena*       pGameArena      = nullptr;
 linear_arena*       pDebugArena     = nullptr;
+io_queue<256>*      g_pIOQueue      = nullptr;
 //==============================================//
 
 // Virtual camera
@@ -159,7 +158,6 @@ inline move_cam_action GetMoveCamAction(
         mvSpeed *= 2.4f;
 	}
 
-
 	if( ht::any( float3{} != camMove ) )
 	{
 		camMove = ht::normalize( camMove ) * ( mvSpeed * elapsedTime );
@@ -170,8 +168,7 @@ inline move_cam_action GetMoveCamAction(
 }
 
 // Job system
-job_system_ctx::job_system_ctx()
-    : queue{ ArenaNewArray<ht_job_t>( *pPersistentArena, 256 ) } {}
+job_system_ctx::job_system_ctx() : queue{ ArenaNewArray<ht_job_t>( *pPersistentArena, 256 ) } {}
 void job_system_ctx::SubmitJob( ht_job_t job )
 {
 	HT_ASSERT( queue.TryPush( job ) );
@@ -197,8 +194,6 @@ struct helltech final : helltech_interface
 
     void*                               diskAssetStore  = nullptr;
 
-    io_queue<256>                       ioQueue         = {};
-
 	renderer_interface*                 pRenderer		= nullptr;
     // NOTE: these are hard capped, we don't care to grow free the mem OS will do it for us on program exit
     borrowed_array<gpu_instance>		drawables		= {};
@@ -211,6 +206,9 @@ struct helltech final : helltech_interface
     std::span<gpu_instance>             gpuInstSpan     = {};
     std::span<hpk_mesh_desc>            meshDescSpan    = {};
 
+    std::span<HMESH32>                  cpuMeshRefs     = {};
+    std::span<u32>                      meshRefCounts   = {};
+
 	float								moveSpeed		= 1.2f;
 	float								mouseSensitivity = 0.002f;
 
@@ -219,89 +217,6 @@ struct helltech final : helltech_interface
 	void RunLoop( double elapsedTime, bool isRunning, linear_arena& scratchArena, const ht_input_state& inputState ) override;
 	void UploadAssets( linear_arena& virtualStack );
 };
-
-void ImGuiPrintPipelineStats( const void* pData )
-{
-    const borrowed_array<ht_pipeline_stats>& htPipelineStats = *( const borrowed_array<ht_pipeline_stats>* ) pData;
-	for( const ht_pipeline_stats& ps : htPipelineStats )
-	{
-		if( ps.inputAssemblyVtxNum )
-		{
-		    ImGuiTxt( fixed_string<128>{ "{} IA vertices : {}", ps.name, ps.inputAssemblyVtxNum } );
-		}
-		if( ps.inputAssemblyPrimitiveNum )
-		{
-		    ImGuiTxt( fixed_string<128>{ "{} IA primitives : {}", ps.name, ps.inputAssemblyPrimitiveNum } );
-		}
-		if( ps.vsInvocationNum )
-		{
-		    ImGuiTxt( fixed_string<128>{ "{} VS invocations : {}", ps.name, ps.vsInvocationNum } );
-		}
-		if( ps.clipInvocationNum )
-		{
-		    ImGuiTxt( fixed_string<128>{ "{} Clip invocations : {}", ps.name, ps.clipInvocationNum } );
-		}
-		if( ps.clipPrimitiveNum )
-		{
-		    ImGuiTxt( fixed_string<128>{ "{} Clip primitives : {}", ps.name, ps.clipPrimitiveNum } );
-		}
-		if( ps.psInvocationCount )
-		{
-		    ImGuiTxt( fixed_string<128>{ "{} PS invocations : {}", ps.name, ps.psInvocationCount } );
-		}
-		if( ps.csInvocationCount )
-		{
-		    ImGuiTxt( fixed_string<128>{ "{} CS invocations : {}", ps.name, ps.csInvocationCount } );
-		}
-	}
-}
-
-void HTAssembleUI( renderer_dbg_draw& rndDbgFlags, void* pTimedZones, void*	pPipeStats )
-{
-	imgui_window imguiWnds[] = {
-	    imgui_window{
-	        .widgets = {
-	            {
-	                .pData = ( const void* ) g_pVirtualAllocator->committedInBytes,
-	                .Action = []( const void* pData )
-	                {
-	                    ImGuiTxt( fixed_string<128>{ "Commited VMem MiB : {}", ( u64 ) pData / MB } );
-	                },
-	                .type   = imgui_widget_type::TEXT
-	            },
-	            {
-	                .pData  = pTimedZones,
-	                .Action = []( const void* pData )
-	                {
-	                    const borrowed_array<ht_timed_zone>& timedZones = *( const borrowed_array<ht_timed_zone>* ) pData;
-	                    for( const ht_timed_zone& tz : timedZones )
-	                    {
-	                        ImGuiTxt( fixed_string<128>{ "{} : {}", tz.name, tz.timeMs } );
-	                    }
-	                },
-	                .type   = imgui_widget_type::TEXT
-	            },
-                { .pData = pPipeStats, .Action = ImGuiPrintPipelineStats, .type = imgui_widget_type::TEXT }
-	        },
-            .name	= "Engine Stats",
-            .flags	= ImGuiWindowFlags_NoScrollbar
-        },
-        imgui_window{
-            .widgets = {
-                { .name = " VBuffer PixelHash", .pData = &rndDbgFlags.vBuffPixelHash, .type = imgui_widget_type::CHECKBOX },
-                { .name = " Draw Inst AABBs", .pData = &rndDbgFlags.dbgDraw, .type = imgui_widget_type::CHECKBOX },
-                { .name = "Press F to freeze MainView", .type	= imgui_widget_type::TEXT },
-                { .name = "\nPress L to toggle mesh LOD", .type = imgui_widget_type::TEXT },
-                { .name = "\nPress K to toggle meshlet LOD", .type = imgui_widget_type::TEXT },
-            },
-            .name	= "Renderer Dbg Modes",
-            .flags	= ImGuiWindowFlags_NoScrollbar
-        }
-	};
-
-	ImGuiRenderUI( imguiWnds );
-}
-
 
 void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
 {
@@ -321,13 +236,12 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
     imGuiCtx        = im_gui_ctx{ width, height };
 
     constexpr char assetFilePath[] = "D:/3d models/caldera.hpk";
-    // TODO: maybe make a register func for the ioQueue
     diskAssetStore  = ht_os_create_file( assetFilePath, file_permission_t::READ, file_create_t::OPEN_IF_EXISTS,
         file_access_t::RAW_CONCURRENT );
 
-    ioQueue         = decltype( ioQueue ){ diskAssetStore, 128 * MB };
+    g_pIOQueue      = ArenaMake<RAW_TYPE( g_pIOQueue )>( *pPersistentArena, diskAssetStore, 128 * MB );
 
-    pRenderer->InitBackend( hInst, hWnd, AsBytesWritable( ioQueue.readRingBuff ) );
+    pRenderer->InitBackend( hInst, hWnd );
 
     drawables       = borrowed_array{ ArenaNewArray<gpu_instance>( *pGameArena, MAX_INSTANCES_IN_SCENE ) };
     // NOTE: arbitrary sized for now
@@ -353,6 +267,12 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
     HT_ASSERT( HPK_FORMAT_VERSION == hpkHeader.fileFormatVersion );
     // TODO: wtf ?
     //HT_ASSERT( HPK_CONTENT_VERSION == hpkHeader.contentVersion );
+
+    // NOTE: this serves as a CPU dupe for our mesh refs;  u32 idxOfMeshDesc = meshRefs[ node.meshID ];
+    cpuMeshRefs = ArenaNewArray<HMESH32>( *pGameArena, hpkHeader.meshDescCount );
+    std::ranges::fill( cpuMeshRefs, HMESH32{} );
+    meshRefCounts = ArenaNewArray<u32>( *pGameArena, hpkHeader.meshDescCount );
+    std::ranges::fill( meshRefCounts, 0u );
 
     auto LmbdReadHpkBuff = [ & ]<TRIVIAL_T T>( u64 dataOffset, u64 elemCount ) HT_LAMBDA_FORCEINLINE -> std::span<T>
     {
@@ -382,23 +302,48 @@ void helltech::UploadAssets( linear_arena& scratchpadArena )
 
     pUploadJob->entitiesToPromote = nodes;
 
-    g_pJobSys->SubmitJob( [ pJob = jobCache.back(), pRI = pRenderer, diskAssetStore = diskAssetStore,
-       nodes = nodes, meshDescSpan = meshDescSpan ]( linear_arena* arena )
+    g_pJobSys->SubmitJob( [ this, pJob = pUploadJob, nodes = nodes ]( linear_arena* arena )
     {
         auto memScope = scoped_arena{ *arena };
 
-        std::span<mesh_upload_req> meshUploads = ArenaNewArray<mesh_upload_req>( *arena, std::size( nodes ) );
-        for( auto[ node, req ] : std::views::zip( nodes, meshUploads ) )
+        auto meshUploads = borrowed_array{ ArenaNewArray<mesh_upload_req>( *arena, std::size( nodes ) ) };
+        for( const gpu_instance& node : nodes )
         {
-            ioQueue.TryEnqueue(  )
-            req = {
+            // NOTE: might want to sync this one somehow
+            if( HMESH32{} != cpuMeshRefs[ node.meshIdx ] )
+            {
+                meshRefCounts[ node.meshIdx ]++;
+                continue;
+            }
+
+            const hpk_mesh_desc& hpkMesh = meshDescSpan[ node.meshIdx ];
+            const hpk_lod_desc& hpkLodLevel = hpkMesh.lods[ hpkMesh.lods[ 1 ].mltCount ? 1 : 0 ];
+
+            byte_range lodDataRange = g_pIOQueue->TryEnqueue( hpkLodLevel.dataBeginInBytes,
+                sizeof( gpu_meshlet ) * hpkLodLevel.mltCount + hpkLodLevel.payloadSize );
+            //if( byte_range{} == lodDataRange )
+            //{
+            //    if( ~0ull == g_pIOQueue->Submit() )
+            //    {}
+            //    lodDataRange = g_pIOQueue->TryEnqueue( hpkLodLevel.dataBeginInBytes,
+            //        sizeof( gpu_meshlet ) * hpkLodLevel.mltCount + hpkLodLevel.payloadSize );
+            //}
+
+            HT_ASSERT( byte_range{} != lodDataRange );
+
+            meshUploads.push_back( {
                 .hpkMesh            = meshDescSpan[ node.meshIdx ],
-                .stagingBuffRange   = ,
-                .meshID             = node.meshIdx
-            };
+                .srcDataByteRange   = lodDataRange,
+                .hGpuMesh           = cpuMeshRefs[ node.meshIdx ] = pRenderer->AllocMeshSlot( hpkMesh )
+            } );
         }
 
-        pRI->UploadMeshes( &pJob->hUploadDoneSignal, meshUploads, diskAssetStore, *arena );
+        u64 currentBatchId = g_pIOQueue->Submit();
+        while( g_pIOQueue->TryDrainCompletions() <= currentBatchId )
+        {
+            _mm_pause();
+        }
+        pRenderer->UploadMeshes( &pJob->hUploadDoneSignal, meshUploads, diskAssetStore, *arena );
     } );
 
 }
@@ -490,7 +435,8 @@ void helltech::RunLoop( double elapsedTime, bool isRunning, linear_arena& scratc
 	frame_data frameData = {
 		.views 			= views,
 		.instances 		= drawables,
-		.frustTransf	= frustumMat,
+	    .cpuMeshRefs    = cpuMeshRefs,
+		.frustMatrix	= frustumMat,
 		.elapsedSeconds = ( float ) elapsedTime,
 		.dbgDrawFlags	= rndDbgFlags
 	};

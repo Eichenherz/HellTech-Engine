@@ -10,9 +10,6 @@
 #include <ht_core_types.h>
 #include <ht_utils.h>
 
-#include <ht_array.h>
-#include <ht_intrusive_list.h>
-
 constexpr u64 OS_COMMIT_PAGE_SIZE_IN_BYTES	= 4 << 10;
 constexpr u64 OS_RESERVE_PAGE_SIZE_IN_BYTES	= 64 << 10;
 // NOTE: on win user takes 0 to this and kernel takes the rest of tha range
@@ -87,6 +84,7 @@ void HtInitMemorySystem();
 
 extern ht_virtual_allocator* g_pVirtualAllocator;
 
+/*
 constexpr u64 HT_SZ_CLS_TABLE[] = {
     16, 20, 24, 28,
     32, 40, 48, 56,
@@ -125,5 +123,7 @@ struct ht_thread_alloc_ctx
     void*   Alloc( u64 reqSzInBytes );
     void    Free( void* hAlloc );
 };
+
+*/
 
 #endif // !HT_MEMORY_H

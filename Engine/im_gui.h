@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef __HELLTECH_IM_GUI_H__
-#define __HELLTECH_IM_GUI_H__
+#ifndef HELLTECH_IM_GUI_H
+#define HELLTECH_IM_GUI_H
 
 #include <imgui.h>
 #include <ImGuiFileDialog.h>
@@ -172,4 +172,86 @@ inline void ImGuiRenderUI( std::span<const imgui_window> imguiWnds )
 	ImGui::EndFrame();
 }
 
-#endif //!__HELLTECH_IM_GUI_H__
+inline void ImGuiPrintPipelineStats( const void* pData )
+{
+    const borrowed_array<ht_pipeline_stats>& htPipelineStats = *( const borrowed_array<ht_pipeline_stats>* ) pData;
+	for( const ht_pipeline_stats& ps : htPipelineStats )
+	{
+		if( ps.inputAssemblyVtxNum )
+		{
+		    ImGuiTxt( fixed_string<128>{ "{} IA vertices : {}", ps.name, ps.inputAssemblyVtxNum } );
+		}
+		if( ps.inputAssemblyPrimitiveNum )
+		{
+		    ImGuiTxt( fixed_string<128>{ "{} IA primitives : {}", ps.name, ps.inputAssemblyPrimitiveNum } );
+		}
+		if( ps.vsInvocationNum )
+		{
+		    ImGuiTxt( fixed_string<128>{ "{} VS invocations : {}", ps.name, ps.vsInvocationNum } );
+		}
+		if( ps.clipInvocationNum )
+		{
+		    ImGuiTxt( fixed_string<128>{ "{} Clip invocations : {}", ps.name, ps.clipInvocationNum } );
+		}
+		if( ps.clipPrimitiveNum )
+		{
+		    ImGuiTxt( fixed_string<128>{ "{} Clip primitives : {}", ps.name, ps.clipPrimitiveNum } );
+		}
+		if( ps.psInvocationCount )
+		{
+		    ImGuiTxt( fixed_string<128>{ "{} PS invocations : {}", ps.name, ps.psInvocationCount } );
+		}
+		if( ps.csInvocationCount )
+		{
+		    ImGuiTxt( fixed_string<128>{ "{} CS invocations : {}", ps.name, ps.csInvocationCount } );
+		}
+	}
+}
+
+inline void HTAssembleUI( renderer_dbg_draw& rndDbgFlags, void* pTimedZones, void*	pPipeStats )
+{
+	imgui_window imguiWnds[] = {
+	    imgui_window{
+	        .widgets = {
+	            {
+	                .pData = ( const void* ) g_pVirtualAllocator->committedInBytes,
+	                .Action = []( const void* pData )
+	                {
+	                    ImGuiTxt( fixed_string<128>{ "Commited VMem MiB : {}", ( u64 ) pData / MB } );
+	                },
+	                .type   = imgui_widget_type::TEXT
+	            },
+	            {
+	                .pData  = pTimedZones,
+	                .Action = []( const void* pData )
+	                {
+	                    const borrowed_array<ht_timed_zone>& timedZones = *( const borrowed_array<ht_timed_zone>* ) pData;
+	                    for( const ht_timed_zone& tz : timedZones )
+	                    {
+	                        ImGuiTxt( fixed_string<128>{ "{} : {}", tz.name, tz.timeMs } );
+	                    }
+	                },
+	                .type   = imgui_widget_type::TEXT
+	            },
+                { .pData = pPipeStats, .Action = ImGuiPrintPipelineStats, .type = imgui_widget_type::TEXT }
+	        },
+            .name	= "Engine Stats",
+            .flags	= ImGuiWindowFlags_NoScrollbar
+        },
+        imgui_window{
+            .widgets = {
+                { .name = " VBuffer PixelHash", .pData = &rndDbgFlags.vBuffPixelHash, .type = imgui_widget_type::CHECKBOX },
+                { .name = " Draw Inst AABBs", .pData = &rndDbgFlags.dbgDraw, .type = imgui_widget_type::CHECKBOX },
+                { .name = "Press F to freeze MainView", .type	= imgui_widget_type::TEXT },
+                { .name = "\nPress L to toggle mesh LOD", .type = imgui_widget_type::TEXT },
+                { .name = "\nPress K to toggle meshlet LOD", .type = imgui_widget_type::TEXT },
+            },
+            .name	= "Renderer Dbg Modes",
+            .flags	= ImGuiWindowFlags_NoScrollbar
+        }
+	};
+
+	ImGuiRenderUI( imguiWnds );
+}
+
+#endif //!HELLTECH_IM_GUI_H

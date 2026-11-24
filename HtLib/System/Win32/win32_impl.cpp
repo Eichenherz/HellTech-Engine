@@ -6,6 +6,8 @@
 #include <winioctl.h>
 #include <ioringapi.h>
 
+#pragma comment( lib, "onecore.lib" )
+
 #include <ht_error.h>
 #include "win32_err.h"
 
@@ -520,14 +522,14 @@ std::span<u8> SysFileRawReadNBytesBlocking( void* hFile, u64 fileOffsetInBytes, 
 }
 
 
-void* SysMakeIoRing( u64 maxRequests, void* hFile, std::span<u8> readBuffer )
+void* SysMakeIoRing( void* hFile, std::span<u8> readBuffer )
 {
     IORING_CAPABILITIES ioRingCaps = {};
     WIN_CHECK( SUCCEEDED( QueryIoRingCapabilities( &ioRingCaps ) ) );
 
     HIORING hIORing = nullptr;
-    WIN_CHECK( SUCCEEDED( CreateIoRing( ioRingCaps.MaxVersion, {}, maxRequests,
-        2 * maxRequests, &hIORing ) ) );
+    WIN_CHECK( SUCCEEDED( CreateIoRing( ioRingCaps.MaxVersion, {}, ioRingCaps.MaxSubmissionQueueSize,
+        ioRingCaps.MaxCompletionQueueSize, &hIORing ) ) );
 
     WIN_CHECK( SUCCEEDED( BuildIoRingRegisterFileHandles( hIORing, 1, &hFile, 0 ) ) );
 
@@ -585,7 +587,7 @@ u64 SysIoRingSubmit( void* hIORing, u64 waitInMs )
 {
     u32     subsInQueue = 0;
     HRESULT res         = SubmitIoRing( ( HIORING ) hIORing, 0, waitInMs, &subsInQueue );
-    //if( IORING_E_WAIT_TIMEOUT == res ) return false;
+    if( IORING_E_COMPLETION_QUEUE_TOO_FULL == res ) return ~0ull;
 
     WIN_CHECK( SUCCEEDED( res ) );
 

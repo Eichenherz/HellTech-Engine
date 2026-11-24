@@ -1,16 +1,18 @@
 #pragma once
 
-#ifndef __ENGINE_TYPES_H__
-#define __ENGINE_TYPES_H__
+#ifndef ENGINE_TYPES_H
+#define ENGINE_TYPES_H
 
 #include <ht_core_types.h>
 #include <ht_vec_types.h>
 #include <hell_pack.h>
-#include "../HtLib/ht_renderer_types.h"
+#include <ht_renderer_types.h>
 
 #include <ht_fixed_string.h>
 #include <ht_array.h>
 #include <ht_math.h>
+
+#include <ht_slot_array.h>
 
 // CONVENTIONS -----------------------------------------------------------------
 // -----------------------------------------------------------------------------
@@ -25,23 +27,6 @@ static_assert( IS_WORLD_RH, "Current convention is RH !!! But basis doesn't matc
 // -----------------------------------------------------------------------------
 
 
-
-// TODO: should these be strong typed ?
-using HRNDMESH32    = u32;
-
-enum class upload_t
-{
-	TEX = 0,
-	MESH
-};
-
-struct mesh_upload_req
-{
-	hpk_mesh_desc   hpkMesh             = {};
-    byte_range      stagingBuffRange    = {};
-    u32             meshID              = ~0u;
-};
-
 struct renderer_dbg_draw
 {
 	bool vBuffPixelHash = false;
@@ -55,21 +40,9 @@ struct renderer_dbg_draw
 	bool toggleMltLOD   = true;
 };
 
-struct frame_data
-{
-	std::span<const view_data>		views;
-	std::span<const gpu_instance>	instances;
-	float4x4						frustTransf;
-	float							elapsedSeconds;
-	renderer_dbg_draw				dbgDrawFlags;
-};
-
 constexpr u64 INVALID_QUERY = ~u64( 0 );
 
-constexpr bool IsQueryValid( u64 q )
-{
-	return INVALID_QUERY != q;
-}
+constexpr bool IsQueryValid( u64 q ) { return INVALID_QUERY != q; }
 
 struct ht_pipeline_stats
 {
@@ -92,8 +65,42 @@ struct ht_timed_zone
 struct gpu_data
 {
 	borrowed_array<ht_timed_zone>&		timedZones;
-	borrowed_array<ht_pipeline_stats>& pipelinesStats;
+	borrowed_array<ht_pipeline_stats>&  pipelinesStats;
 };
 
-#endif // !__ENGINE_TYPES_H__
+// TODO: move this
+#include <offsetAllocator.hpp>
+using offset_alloc_t = OffsetAllocator::Allocation;
+
+struct ht_lod_alloc
+{
+    offset_alloc_t  meshlets;
+    offset_alloc_t  payload;
+};
+
+struct ht_mesh_alloc
+{
+    ht_lod_alloc    hLodAllocs[ MAX_LOD_LEVELS_COUNT ] = {};
+};
+
+using HMESH32 = soa_slot_array<ht_mesh_alloc, gpu_mesh>::hndl_t;
+
+struct mesh_upload_req
+{
+    hpk_mesh_desc   hpkMesh             = {};
+    byte_range      srcDataByteRange    = {};
+    HMESH32         hGpuMesh            = {};
+};
+
+struct frame_data
+{
+    std::span<const view_data>		views           = {};
+    std::span<const gpu_instance>	instances       = {};
+    std::span<const HMESH32>        cpuMeshRefs     = {};
+    float4x4						frustMatrix     = {};
+    float							elapsedSeconds  = {};
+    renderer_dbg_draw				dbgDrawFlags    = {};
+};
+
+#endif // !ENGINE_TYPES_H
 

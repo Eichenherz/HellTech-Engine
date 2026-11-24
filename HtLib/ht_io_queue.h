@@ -17,7 +17,6 @@ struct io_queue
 
     static_assert( IsPowOf2( NSLOTS ) );
 
-    // NOTE: mirrored
     std::span<u8> readRingBuff          = {};
 
     void*   hIORing                     = nullptr;
@@ -29,8 +28,8 @@ struct io_queue
 
     io_queue() = default;
     io_queue( void* hFile, u64 readBufferSzBytes ) :
-        readRingBuff{ ht_os_virtual_alloc_mirrored_buffer( 2 * readBufferSzBytes ) },
-        hIORing{ SysMakeIoRing( NSLOTS, hFile, readRingBuff ) }
+        readRingBuff{ ( u8* ) ht_os_virtual_alloc( readBufferSzBytes ), readBufferSzBytes },
+        hIORing{ SysMakeIoRing( hFile, readRingBuff ) }
     {
         HT_ASSERT( IsPowOf2( readBufferSzBytes ) );
         HT_ASSERT( IsAlignedToPot( ( u64 ) &readRingBuff[ 0 ], RAW_DISK_SECTOR_ALIGNMENT ) );
@@ -56,19 +55,20 @@ struct io_queue
         ++submitsReqCounts[ subReqTail ];
         HT_ASSERT( IsAlignedToPot( offsetInBytes, RAW_DISK_SECTOR_ALIGNMENT ) );
 
-        HT_ASSERT( SysTryPushIoRingRequest( hIORing, 0, offsetInBytes, readBeg,
-            bytesToRead, &submitsReqCounts[ subReqTail ] ) );
+        if( !SysTryPushIoRingRequest( hIORing, 0, offsetInBytes, readBeg,
+            bytesToRead, &submitsReqCounts[ subReqTail ] ) ) return {};
 
         readBuffTailInBytes += bytesToRead;
 
         return { .offset = offsetInBytes + ( readReq.offset - readBeg ), .size = readReq.size };
     }
 
-    u64 Submit()
+    HT_FORCEINLINE byte_range TryEnqueue( u64 readOffset, u64 readSize )
     {
-        SysIoRingSubmit( hIORing, 0 );
-        return submitted++;
+        return TryEnqueue( { .offset = readOffset, .size = readSize } );
     }
+
+    u64 Submit() { return ( FULL != SysIoRingSubmit( hIORing, 0 ) ) ? submitted++ : FULL; }
 
     u64 TryDrainCompletions()
     {

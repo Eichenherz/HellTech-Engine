@@ -27,8 +27,8 @@ constexpr u64   ZSTD_COMPRESSION_LEVEL      = 19;
  *---------------------------------------------------------------------------------------
  *  0th byte
  *  [ { All LOD0 }{ All LOD1 }{ All LOD2 }{ All LOD3 }...{ LOD_DESC }{ MESH_DESC }{ NODES }{ SECTOR_DESC } FOOTER ]
- *                                                                          A          |
- *                                                                          |___HASH___|
+ *                                                                         A           |
+ *  an LOD: [ gpu_meshlets ][ data/payload ]                               |____IDX____|
  */
 // NOTE: .hpk format is an unaligned byte dump, so in order to properly read it must be ( mem )copied first
 constexpr char HPK_MAGIC[ sizeof( u64 ) ] = { 'H', 'E', 'L', 'L', 'P', 'A', 'C', 'K' } ;
@@ -46,17 +46,12 @@ HT_DEF_STRUCT_W_HASH( hpk_file_header,
 
     u64     firstMeshDescOffsetInBytes;
     u64     meshDescCount;
-
-    u64     firstMeshletsOffsetInBytes;
-    u64     meshletsCount;
 );
 
-// NOTE: the meshlets & payloads of an lod level are contiguous
 HT_DEF_STRUCT_W_HASH( hpk_lod_desc,
-    u64 firstMltOffestInBytes : 47;
-    u64 mltCount : 17;
-    u64 payloadBeginInBytes;
-    u64 payloadSize;
+    u64 dataBeginInBytes;
+    u64 mltCount    : 17;
+    u64 payloadSize : 47;
 );
 
 HT_DEF_STRUCT_W_HASH( hpk_mesh_desc,

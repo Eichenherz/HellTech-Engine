@@ -322,7 +322,8 @@ static vk_device VkMakeDevice( VkInstance vkInst, VkSurfaceKHR vkSurf )
 		VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME,
 		VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME,
 
-	    VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME
+	    // NOTE: render doc doesn't support VK_EXT_external_memory_host
+	    //VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME
 	};
 
     linear_arena&   scratchPad  = pThreadCtx->scratchArenas[ 0 ];
@@ -333,10 +334,11 @@ static vk_device VkMakeDevice( VkInstance vkInst, VkSurfaceKHR vkSurf )
 	std::span availableDevices = ArenaNewArray<VkPhysicalDevice>( scratchPad, numDevices );
 	VK_CHECK( vkEnumeratePhysicalDevices( vkInst, &numDevices, &availableDevices[ 0 ] ) );
 
-	VkPhysicalDeviceExternalMemoryHostPropertiesEXT extMemHostProps =
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT };
+	// NOTE: render doc doesn't support VK_EXT_external_memory_host
+	//VkPhysicalDeviceExternalMemoryHostPropertiesEXT extMemHostProps =
+	//{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT };
 	VkPhysicalDeviceHostImageCopyProperties hostImgCopyProps =
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_PROPERTIES, &extMemHostProps };
+	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_PROPERTIES/*, &extMemHostProps*/ };
 	VkPhysicalDeviceSubgroupProperties waveProps =
 	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, &hostImgCopyProps };
 	VkPhysicalDeviceVulkan14Properties gpuProps14 = 
@@ -462,7 +464,7 @@ static vk_device VkMakeDevice( VkInstance vkInst, VkSurfaceKHR vkSurf )
 
 	return {
 		.gpuProps				        = gpuProps2.properties,
-		.minImportedHostPtrAlignment    = extMemHostProps.minImportedHostPointerAlignment,
+		.minImportedHostPtrAlignment    = 0,
 		.gpu					        = gpu,
 		.logical				        = vkDevice,
 		.gfxQueueFamIdx			        = queueCreateInfos[ 0 ].queueFamilyIndex,
