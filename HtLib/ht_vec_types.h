@@ -25,11 +25,13 @@ using u16x2		= u16 __attribute__( ( ext_vector_type( 2 ) ) );
 using u16x4		= u16 __attribute__( ( ext_vector_type( 4 ) ) );
 
 using i32x2		= i32 __attribute__( ( ext_vector_type( 2 ) ) );
-using i32x3	= i32 __attribute__( ( ext_vector_type( 3 ) ) );
+using i32x3	    = i32 __attribute__( ( ext_vector_type( 3 ) ) );
 
 using u32x2		= u32 __attribute__( ( ext_vector_type( 2 ) ) );
-using u32x3	= u32 __attribute__( ( ext_vector_type( 3 ) ) );
+using u32x3	    = u32 __attribute__( ( ext_vector_type( 3 ) ) );
 using u32x4		= u32 __attribute__( ( ext_vector_type( 4 ) ) );
+
+using u64x4     = u64 __attribute__( ( ext_vector_type( 4 ) ) );
 
 using fp16x2	= u16 __attribute__( ( ext_vector_type( 2 ) ) );
 
@@ -38,6 +40,8 @@ using float3	= float __attribute__( ( ext_vector_type( 3 ) ) );
 using float4	= float __attribute__( ( ext_vector_type( 4 ) ) );
 
 using quat4		= float4;
+
+using bool4	    = bool __attribute__( ( ext_vector_type( 4 ) ) );
 
 using bool32x2	= i32 __attribute__( ( ext_vector_type( 2 ) ) );
 using bool32x3	= i32 __attribute__( ( ext_vector_type( 3 ) ) );
@@ -104,11 +108,13 @@ namespace ht
 	constexpr bool all( auto mask ) { return 0 != __builtin_reduce_and( mask ); }
 	constexpr bool any( auto mask ) { return 0 != __builtin_reduce_or( mask ); }
 
+	constexpr u32 num_comps( auto v ) { return __builtin_vectorelements( v ); }
+
 	constexpr auto dot( auto a, auto b )
 	{
 		auto m = a * b;
-		if constexpr( 2 == __builtin_vectorelements( decltype( m ) ) ) return m.x + m.y;
-		else if constexpr( 3 == __builtin_vectorelements( decltype( m ) ) ) return m.x + m.y + m.z;
+		if constexpr( 2 == __builtin_vectorelements( m ) ) return m.x + m.y;
+		else if constexpr( 3 == __builtin_vectorelements( m ) ) return m.x + m.y + m.z;
 		else return m.x + m.y + m.z + m.w;
 	}
 
@@ -168,7 +174,7 @@ namespace ht
 
 	HT_FORCEINLINE void mat_row( auto& m, u32 i, auto row )
 	{
-		for( u32 c = 0; c < __builtin_vectorelements( row ); ++c ) { m[ i ][ c ] = row[ c ]; }
+		for( u32 c = 0; c < num_comps( row ); ++c ) { m[ i ][ c ] = row[ c ]; }
 	}
 }
 

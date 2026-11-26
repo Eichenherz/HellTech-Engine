@@ -64,9 +64,17 @@ std::span<u8> SysFileRawReadNBytesBlocking( void* hFile, u64 fileOffsetInBytes, 
 
 std::span<u8> SysReadWholeFile( const char* path, arena_t auto& arena );
 
+struct sys_io_ring
+{
+    void*   hndl                        = nullptr;
+    u64     submissionQueueSize : 32    = 0;
+    u64     completionQueueSize : 32    = 0;
+};
 
+// NOTE: if we pass this the Make func will get the max available caps
+constexpr u64 SYS_IO_RING_MAX_QUEUE_SIZE = ~0ull;
 
-void* SysMakeIoRing( void* hFile, std::span<u8> readBuffer );
+sys_io_ring SysMakeIoRing( u64 submissionQueueSize, u64 completionQueueSize, void* hFile, std::span<u8> readBuffer );
 
 bool SysTryPushIoRingRequest(
     void*   hIORing,

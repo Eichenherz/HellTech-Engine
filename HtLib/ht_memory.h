@@ -25,7 +25,13 @@ void	ht_os_virtual_decommit( void* mem, u64 sizeInBytes );
 void*   ht_os_virtual_alloc( u64 sizeInBytes );
 
 // NOTE: this leaks the mapping handles but should be fine
-std::span<u8> ht_os_virtual_alloc_mirrored_buffer( u64 mirrorSizeInBytes );
+void* ht_os_virtual_alloc_mirrored( u64 mirrorSizeInBytes );
+
+template<TRIVIAL_T T>
+std::span<T> ht_virtual_new_array( u64 sizeInElements )
+{
+    return new ( ht_os_virtual_alloc( sizeof( T ) * sizeInElements ) ) T[ sizeInElements ];
+}
 
 #ifndef HT_BLOCK_SZ_IN_BYTES
 #define HT_BLOCK_SZ_IN_BYTES	( 256 * KB )

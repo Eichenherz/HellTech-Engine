@@ -78,7 +78,7 @@ void*   ht_os_virtual_alloc( u64 sizeInBytes )
 	return mem;
 }
 
-std::span<u8> ht_os_virtual_alloc_mirrored_buffer( u64 mirrorSizeInBytes )
+void* ht_os_virtual_alloc_mirrored( u64 mirrorSizeInBytes )
 {
     // NOTE: bc win mappings are aligned to 64kb so we need this for the 2nd mapping
     u64 mirrorAlignedSzBytes  = FwdAlignPot( mirrorSizeInBytes, OS_RESERVE_PAGE_SIZE_IN_BYTES );
@@ -96,14 +96,16 @@ std::span<u8> ht_os_virtual_alloc_mirrored_buffer( u64 mirrorSizeInBytes )
         nullptr, 0 );
     WIN_CHECK( placeholder );
 
-    WIN_CHECK( VirtualFree( placeholder + mirrorAlignedSzBytes, mirrorAlignedSzBytes, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER ) );
-    WIN_CHECK( MapViewOfFile3( hFileMapping, nullptr, placeholder, 0, mirrorAlignedSzBytes,
-        MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0 ) );
+    WIN_CHECK( VirtualFree( placeholder + mirrorAlignedSzBytes, mirrorAlignedSzBytes,
+        MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER ) );
+    WIN_CHECK( MapViewOfFile3( hFileMapping, nullptr, placeholder, 0,
+        mirrorAlignedSzBytes, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE,
+        nullptr, 0 ) );
     WIN_CHECK( MapViewOfFile3( hFileMapping, nullptr, placeholder + mirrorAlignedSzBytes,
         0, mirrorAlignedSzBytes, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE,
         nullptr, 0 ) );
 
-    return { placeholder, 2 * mirrorAlignedSzBytes };
+    return placeholder;
 }
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -522,21 +524,23 @@ std::span<u8> SysFileRawReadNBytesBlocking( void* hFile, u64 fileOffsetInBytes, 
 }
 
 
-void* SysMakeIoRing( void* hFile, std::span<u8> readBuffer )
+sys_io_ring SysMakeIoRing( u64 submissionQueueSize, u64 completionQueueSize, void* hFile, std::span<u8> readBuffer )
 {
     IORING_CAPABILITIES ioRingCaps = {};
     WIN_CHECK( SUCCEEDED( QueryIoRingCapabilities( &ioRingCaps ) ) );
+    // NOTE: can't be zero
+    HT_ASSERT( submissionQueueSize && completionQueueSize );
+
+    submissionQueueSize = ( ~submissionQueueSize ) ? submissionQueueSize : ioRingCaps.MaxSubmissionQueueSize;
+    completionQueueSize = ( ~completionQueueSize ) ? completionQueueSize : ioRingCaps.MaxCompletionQueueSize;
 
     HIORING hIORing = nullptr;
-    WIN_CHECK( SUCCEEDED( CreateIoRing( ioRingCaps.MaxVersion, {}, ioRingCaps.MaxSubmissionQueueSize,
-        ioRingCaps.MaxCompletionQueueSize, &hIORing ) ) );
+    WIN_CHECK( SUCCEEDED( CreateIoRing( IORING_VERSION::IORING_VERSION_4, {}, submissionQueueSize,
+        completionQueueSize, &hIORing ) ) );
 
     WIN_CHECK( SUCCEEDED( BuildIoRingRegisterFileHandles( hIORing, 1, &hFile, 0 ) ) );
 
-    IORING_BUFFER_INFO ioReadBuffInfo = {
-        .Address    = &readBuffer[ 0 ],
-        .Length     = ( u32 ) std::size( readBuffer )
-    };
+    IORING_BUFFER_INFO ioReadBuffInfo = { .Address = &readBuffer[ 0 ], .Length = ( u32 ) std::size( readBuffer ) };
 
     WIN_CHECK( SUCCEEDED( BuildIoRingRegisterBuffers( hIORing, 1, &ioReadBuffInfo, 0 ) ) );
 
@@ -549,7 +553,11 @@ void* SysMakeIoRing( void* hFile, std::span<u8> readBuffer )
         for( void* pUserData = nullptr; !SysIoRingPollCompletion( hIORing, &pUserData ); );
     }
 
-    return hIORing;
+    return {
+        .hndl                   = hIORing,
+        .submissionQueueSize    = submissionQueueSize,
+        .completionQueueSize    = completionQueueSize
+    };
 }
 
 bool SysTryPushIoRingRequest(
@@ -603,6 +611,7 @@ bool SysIoRingPollCompletion( void *__restrict hIORing, void **__restrict pUserD
         *pUserDataOut = ( void* ) ioRingCQE.UserData;
         return true;
     }
+    // NOTE: according to Microsoft docs, the only other value Pop can return is S_FALSE which means queues is empty
     *pUserDataOut = nullptr;
     return false;
 }
