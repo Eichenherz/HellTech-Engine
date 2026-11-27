@@ -1866,8 +1866,7 @@ void renderer_context::UploadMeshes(
 	    u64 mltSzInBytes = hpkLod.mltCount * sizeof( gpu_meshlet );
 
 	    u64 mltStagingOffset = std::size( stagingBuff );
-	    stagingBuff.append_range( std::span{ &g_pIOQueue->readRingBuff[ meshUpload.srcDataByteRange.offset ],
-	        meshUpload.srcDataByteRange.size } );
+	    stagingBuff.append_range( meshUpload.srcData );
 	    u64 pldStagingOffset = mltStagingOffset + mltSzInBytes;
 
 	    mltRegionCopies.push_back( MakeVkBufferCopy2( mltStagingOffset,

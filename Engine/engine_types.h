@@ -87,9 +87,9 @@ using HMESH32 = soa_slot_array<ht_mesh_alloc, gpu_mesh>::hndl_t;
 
 struct mesh_upload_req
 {
-    hpk_mesh_desc   hpkMesh             = {};
-    byte_range      srcDataByteRange    = {};
-    HMESH32         hGpuMesh            = {};
+    hpk_mesh_desc   hpkMesh     = {};
+    std::span<u8>   srcData     = {};
+    HMESH32         hGpuMesh    = {};
 };
 
 struct frame_data

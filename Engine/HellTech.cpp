@@ -319,9 +319,15 @@ void helltech::UploadAssets( linear_arena& scratchpadArena )
             const hpk_mesh_desc& hpkMesh = meshDescSpan[ node.meshIdx ];
             const hpk_lod_desc& hpkLodLevel = hpkMesh.lods[ hpkMesh.lods[ 1 ].mltCount ? 1 : 0 ];
 
-            byte_range lodDataRange = g_pIOQueue->TryEnqueue( hpkLodLevel.dataBeginInBytes,
-                sizeof( gpu_meshlet ) * hpkLodLevel.mltCount + hpkLodLevel.payloadSize );
-            //if( byte_range{} == lodDataRange )
+            meshUploads.push_back( {
+                .hpkMesh    = meshDescSpan[ node.meshIdx ],
+                .srcData    = ioReadRes.srcData,
+                .hGpuMesh   = cpuMeshRefs[ node.meshIdx ] = pRenderer->AllocMeshSlot( hpkMesh )
+            } );
+
+            io_queue_error ioErr = g_pIOQueue->TryEnqueue( hpkLodLevel.dataBeginInBytes,
+                sizeof( gpu_meshlet ) * hpkLodLevel.mltCount + hpkLodLevel.payloadSize,  );
+            //if( byte_range{} == ioErr )
             //{
             //    if( ~0ull == g_pIOQueue->Submit() )
             //    {}
@@ -329,13 +335,7 @@ void helltech::UploadAssets( linear_arena& scratchpadArena )
             //        sizeof( gpu_meshlet ) * hpkLodLevel.mltCount + hpkLodLevel.payloadSize );
             //}
 
-            HT_ASSERT( byte_range{} != lodDataRange );
-
-            meshUploads.push_back( {
-                .hpkMesh            = meshDescSpan[ node.meshIdx ],
-                .srcDataByteRange   = lodDataRange,
-                .hGpuMesh           = cpuMeshRefs[ node.meshIdx ] = pRenderer->AllocMeshSlot( hpkMesh )
-            } );
+            HT_ASSERT( !ioErr );
         }
 
         u64 currentBatchId = g_pIOQueue->Submit();
