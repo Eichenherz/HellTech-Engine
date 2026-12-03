@@ -103,6 +103,12 @@ struct raw_node
 	u64			    meshHash    = 0;
 };
 
+struct aabb_fp32x2
+{
+    float3 min;
+    float3 max;
+};
+
 template<TRIVIAL_T T>
 struct ankerl_hash_as_bytes
 {
@@ -129,18 +135,35 @@ template<> struct ankerl::unordered_dense::hash<raw_node> : ankerl_hash_as_bytes
 template<TRIVIAL_T T>
 using mlt_attr_vector = inline_array<T, MAX_VTX_PER_MLT>;
 
-using mlt_idx_vector = inline_array<u8, MAX_TRIS_PER_MLT * 3>;
-using mlt_idx_vector32 = inline_array<u32, MAX_TRIS_PER_MLT * 3>;
+template<TRIVIAL_T T>
+using mlt_idx_vector = inline_array<T, MAX_TRIS_PER_MLT * 3>;
+
 
 struct hpk_meshlet
 {
     mlt_attr_vector<pkd_fp32x3>	pos		    = {};
     mlt_attr_vector<pkd_fp32x3>	norm	    = {};
-    mlt_idx_vector			    indices	    = {};
-    mlt_idx_vector			    idxLod	    = {};
+    mlt_idx_vector<u8>  	    indices	    = {};
+};
+
+struct hpk_meshlet2
+{
+    mlt_attr_vector<pkd_fp32x3>	pos		    = {};
+    mlt_attr_vector<pkd_fp32x3>	norm	    = {};
+    mlt_idx_vector<u8>		    indices	    = {};
+    mlt_idx_vector<u8>		    idxLod	    = {};
     float					    lodError    = FLT_MAX;
     u16 					    vtxCount    = 0;
     u16                         padding     = 0;
+};
+
+// NOTE: will ref a span of [ meshlets ][ payload ] in a bytebuffer or file;
+// this is a higher up hierarchical structure ( kinda like a mesh )
+struct hpk_meshlet_span
+{
+    u64     hashed          = 0;
+    u64     firstIdx : 32   = 0;
+    u64     mltCount : 32   = 0;
 };
 
 constexpr float LOD_MESH_LEVEL_RATIO = 0.25f;
@@ -148,7 +171,7 @@ constexpr u64   LODS_PER_MESHLET = 2; // NOTE: includes the src/lod0
 
 struct hpk_meshlets_w_lod
 {
-    std::span<hpk_meshlet>	meshlets        = {};
+    std::span<hpk_meshlet2>	meshlets        = {};
     float					meshLevelError  = FLT_MAX;
 };
 
@@ -157,15 +180,20 @@ inline u64 HpkHashMeshKey( const hpk_mesh_name& key )
     return ankerl::unordered_dense::hash<std::string_view>{}( key );
 }
 
-inline i16x2 HpkBinPointTo2DGridSector( float3 ptInWorldCoords )
+inline i16x4 HpkBinToHierarchicalGridSector( float3 worldPos, float radius )
 {
-    float3 sector  = ht::floor( ptInWorldCoords * GRID_INV_SCALE );
-    // NOTE: bc we've exported from gLTF
-    // NOTE: + 0.5f bc of the int16 range [-32768, 32767 ] is centered on 0.5f
-    constexpr float2 BOUNDS = float2{ float( INT16_MAX ), float( INT16_MAX ) } + float2{ 0.5f, 0.5f };
-    HT_ASSERT( ht::all( ht::abs( sector.xz + float2{ 0.5f, 0.5f } ) <= BOUNDS ) );
+    constexpr u32 SEC_LOG2 = std::countr_zero( MIN_GRID_SECTOR_DIM_IN_METERS );
 
-    return ht::vec_cast<i16x2>( sector.xz );
+    u32     gridMip     = Log2Ceil( u32( 2.0f * radius ) >> SEC_LOG2 );
+    // NOTE: bc we've exported from gLTF we need to pick .xz
+    float2  floorPos    = ht::floor( worldPos ).xz; // NOTE: floor for negative numbers
+
+    // NOTE: + 0.5f bc of the int16 range [-32768, 32767 ] is centered on -0.5f
+    HT_ASSERT( ht::all( ht::abs( floorPos + 0.5f ) <= INT16_MAX + 0.5f ) );
+
+    i16x2   sector      = ht::vec_cast<i16x2>( floorPos ) >> i32( SEC_LOG2 + gridMip );
+
+    return { sector.x, sector.y, ( i16 ) gridMip, 0 }; // NOTE: top bits zero to guarantee the key correctness
 }
 
 #endif // !HELLTECH_HP_TYPES_INTERNAL_H

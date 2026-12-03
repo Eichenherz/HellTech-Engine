@@ -67,16 +67,20 @@ template<sys_fence_t BARRIER>
 u64 SysAtomicCas64( atomic_u64* pAddr, u64 exchange, u64 comparand );
 template<sys_fence_t BARRIER = sys_fence_t::SEQ_CST> // NOTE: default on win
 u128 SysAtomicCas128( atomic_u128* pAddr, u128 exchange, u128 comparand );
+
 template<sys_fence_t BARRIER>
 u64 SysAtomicAnd64( atomic_u64* pAddr, u64 mask );
 template<sys_fence_t BARRIER>
 u64 SysAtomicOr64( atomic_u64* pAddr, u64 value );
 template<sys_fence_t BARRIER>
 u64 SysAtomicAdd64( atomic_u64* pAddr, u64 value );
+
 template<sys_fence_t BARRIER>
 u64 SysAtomicRead64( atomic_u64* pAddr );
 template<sys_fence_t BARRIER>
 void SysAtomicWrite64( atomic_u64* pAddr, u64 value );
+
+
 
 struct sys_semaphore
 {

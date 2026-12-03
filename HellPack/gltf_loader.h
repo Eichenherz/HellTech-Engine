@@ -45,20 +45,20 @@ inline raw_mesh HpkProcessGltfPrim(
     };
 }
 
-inline auto HpkGltfProcessDrawablesHierarchy(
+inline auto HpkGltfProcessDrawablesSubtree(
     const hpk_gltf_data&        data,
+    const hpk_gltf_node&        rootNode,
+    std::span<u64>              meshSeenBitset,
     std::string_view            originFileName,
     virtual_arena&              tmpArena,
     virtual_array<raw_node>&    flatNodes,
     auto&&                      PfnVisitPrimFunc
 ) {
-    auto tmpScope = scoped_arena{ tmpArena };
-
-    std::span meshSeenBitset = ArenaNewArray<u64>( tmpArena, ( std::size( data.meshes ) + 63 ) / 64 );
-    std::ranges::fill( meshSeenBitset, 0 );
-
     auto LmbdVisitNode = [ & ]( this auto&& PfnSelf, const hpk_gltf_node& node, packed_trs parentTrs ) -> void
     {
+        // TODO: handle gpu_inst stuff too
+        if( node.extensions.EXT_mesh_gpu_instancing.Enabled() ) return;
+
         if( !node.extensions.KHR_node_visibility.visible ) return;
         if( ~0u != node.skin ) return;
         if( ~0u != node.mesh )
@@ -74,10 +74,7 @@ inline auto HpkGltfProcessDrawablesHierarchy(
         {
             hpk_gltf_mesh mesh = data.meshes[ meshIdx ];
 
-            hpk_gltf_caldera_shared_mesh sharedMesh = mesh.extensions.CALDERA_shared_mesh;
-            bool isShared = std::size( sharedMesh.parentFile );
-
-            bool processPrims = !isShared && !( meshSeenBitset[ meshIdx / 64 ] & ( 1ull << ( meshIdx & 63 ) ) );
+            bool processPrims = !( meshSeenBitset[ meshIdx / 64 ] & ( 1ull << ( meshIdx & 63 ) ) );
 
             bool isNodeDrawable = !node.extensions.CALDERA_node_place_holder.placeholder;
             u64 instCount = isNodeDrawable ? HpkGltfGetExtGpuInstCount( data, node ) : 0;
@@ -86,15 +83,10 @@ inline auto HpkGltfProcessDrawablesHierarchy(
             {
                 if( HpkSkipPrimitive( prim ) ) continue;
 
-                auto primKeyStr = !isShared
-                    ? hpk_mesh_name{
-                        "{}_Mesh_{}_Prim_{}_{:.48}", originFileName, meshIdx, primIdx,
-                        std::size( mesh.name ) ? mesh.name : "NONE"
-                    }
-                    : hpk_mesh_name{
-                        "{}_Mesh_{}_Prim_{}_{:.48}", sharedMesh.parentFile, sharedMesh.meshIdx, primIdx,
-                        sharedMesh.meshName
-                    };
+                auto primKeyStr = hpk_mesh_name{
+                    "{}_Mesh_{}_Prim_{}_{:.48}", originFileName, meshIdx, primIdx,
+                    std::size( mesh.name ) ? mesh.name : "NONE"
+                };
 
                 if( processPrims )
                 {

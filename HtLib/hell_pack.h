@@ -11,16 +11,14 @@
 
 #include <range_utils.h>
 
-constexpr u64   PLAYER_LOAD_RADIUS_IN_CELLS = 2;
+constexpr u64   PLAYER_LOAD_RADIUS_IN_CELLS     = 2;
 // NOTE:  x:   <-- 1 cell -- PLAYER RAD cells -- [ 1 cell ] -- PLAYER RAD cells -- 1 cell -- >
 // NOTE: we keep RAD + 1 cell for load/unload hystersis: <= R - load, > R + 1 - unload
-constexpr u64   SECTOR_CACHE_DIM_IN_CELLS   = 2 * ( PLAYER_LOAD_RADIUS_IN_CELLS + 1 ) + 1;
+constexpr u64   SECTOR_CACHE_DIM_IN_CELLS       = 2 * ( PLAYER_LOAD_RADIUS_IN_CELLS + 1 ) + 1;
 
-constexpr u64   GRID_SECTOR_DIM_IN_METERS   = 128;
-constexpr u64   PLAYER_LOAD_RADIUS_METERS   = PLAYER_LOAD_RADIUS_IN_CELLS * GRID_SECTOR_DIM_IN_METERS;
-constexpr float GRID_INV_SCALE              = 1.0f / float( GRID_SECTOR_DIM_IN_METERS );
+constexpr u64   MIN_GRID_SECTOR_DIM_IN_METERS   = 128;
 
-constexpr u64   ZSTD_COMPRESSION_LEVEL      = 19;
+constexpr u64   ZSTD_COMPRESSION_LEVEL          = 19;
 /*
  *---------------------------------------------------------------------------------------
  *                                  HELL_PACK LAYOUT
@@ -65,7 +63,7 @@ HT_DEF_STRUCT_W_HASH( hpk_mesh_desc,
 HT_DEF_STRUCT_W_HASH( hpk_sector_desc,
     u64     firstNodeIdx    ;//= 0;
     u64     nodeCount       ;//= 0;
-    i16x2   secID           ;//= {};
+    i16x4   hiSecID         ;//= {};
     u32     padding         ;//= 0;
 );
 

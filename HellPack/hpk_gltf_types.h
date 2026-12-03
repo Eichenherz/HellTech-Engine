@@ -61,14 +61,6 @@ struct hpk_gltf_caldera_mesh_purpose
     caldera_prim_purpose_t purpose = caldera_prim_purpose_t::NONE;
 };
 
-struct hpk_gltf_caldera_shared_mesh
-{
-    std::string_view    parentFile  = {};
-    std::string_view    meshName    = {};
-    u32                 meshIdx     = 0; // NOTE: theoretically incorrect, but makes no sense to have NO parent fileName
-    u32                 padding     = 0; // NOTE: bc Release doesn't init this; // NOTE: won't work if glaze is key strict
-};
-
 struct hpk_gltf_caldera_geom_type
 {
     hpk_gltf_geom_type type = hpk_gltf_geom_type::NONE;
@@ -97,9 +89,7 @@ struct hpk_gltf_ext_mesh_gpu_instancing
 
     bool Enabled() const
     {
-        return ( ~0u == attributes.TRANSLATION )
-            && ( ~0u == attributes.ROTATION )
-            && ( ~0u == attributes.SCALE );
+        return ( ~0u != attributes.TRANSLATION ) || ( ~0u != attributes.ROTATION ) || ( ~0u != attributes.SCALE );
     }
 };
 
@@ -121,15 +111,17 @@ struct hpk_gltf_skin
 
 struct hpk_gltf_node
 {
-    std::string_view            name        = {};
-    u32                         mesh        = ~0u;
-    u32                         skin        = ~0u;
-    std::span<const u32>        children    = {};
-    std::array<float, 16>       matrix      = {};
-    std::array<float, 3>        translation = { 0.0f, 0.0f, 0.0f };
-    std::array<float, 4>        rotation    = { 0.0f, 0.0f, 0.0f, 1.0f };
-    std::array<float, 3>        scale       = { 1.0f, 1.0f, 1.0f };
-    hpk_gltf_node_extensions    extensions  = {};
+    std::string_view            name            = {};
+    u32                         mesh            = ~0u;
+    u32                         skin            = ~0u;
+    u32                         externalAsset   = ~0u;
+    bool                        visible         = true;
+    std::span<const u32>        children        = {};
+    std::array<float, 16>       matrix          = {};
+    std::array<float, 3>        translation     = { 0.0f, 0.0f, 0.0f };
+    std::array<float, 4>        rotation        = { 0.0f, 0.0f, 0.0f, 1.0f };
+    std::array<float, 3>        scale           = { 1.0f, 1.0f, 1.0f };
+    hpk_gltf_node_extensions    extensions      = {};
 };
 
 // NOTE: indices of ACCESSOR
@@ -164,7 +156,6 @@ struct hpk_gltf_caldera_lods
 
 struct hpk_gltf_mesh_extensions
 {
-    hpk_gltf_caldera_shared_mesh    CALDERA_shared_mesh     = {};
     hpk_gltf_caldera_mesh_purpose   CALDERA_mesh_purpose    = {};
     hpk_gltf_caldera_lods           CALDERA_lods            = {};
 };
@@ -197,6 +188,39 @@ struct hpk_gtlf_buffer_view
     u32 target      = 0;
 };
 
+struct hpk_gltf_buffer
+{
+    std::string_view    name        = {};
+    u64                 byteLength  = 0;
+    u32                 chunk       = ~0u;
+};
+
+struct hpk_gltf_file_alias
+{
+    std::string_view    alias   = {};
+    u32                 file    = ~0u;
+};
+
+struct hpk_gltf_file
+{
+    std::string_view                        uri         = {};
+    u32                                     bufferView  = ~0u;
+    std::string_view                        mimeType    = {};
+    std::span<const hpk_gltf_file_alias>    aliases     = {};
+};
+
+struct hpk_gltf_external_asset
+{
+    std::string_view    name = {};
+    u32                 file = ~0u;
+};
+
+struct hpk_gltf_unique_id
+{
+    std::string_view    id  = {};
+    std::string_view    val = {};
+};
+
 struct hpk_gltf_scene
 {
     std::string_view        name    = {};
@@ -205,14 +229,18 @@ struct hpk_gltf_scene
 
 struct hpk_gltf_data
 {
-    u32                                     scene       = ~0u;
-    std::span<const hpk_gltf_scene>         scenes      = {};
-    std::span<const hpk_gltf_node>          nodes       = {};
-    std::span<const hpk_gltf_mesh>          meshes      = {};
-    std::span<const hpk_gltf_skin>          skins       = {};
-    std::span<const hpk_gltf_accessor>      accessors   = {};
-    std::span<const hpk_gtlf_buffer_view>   bufferViews = {};
-    std::span<const u8>                     binChunk    = {};
+    u32                                         scene           = ~0u;
+    std::span<const hpk_gltf_scene>             scenes          = {};
+    std::span<const hpk_gltf_node>              nodes           = {};
+    std::span<const hpk_gltf_mesh>              meshes          = {};
+    std::span<const hpk_gltf_skin>              skins           = {};
+    std::span<const hpk_gltf_accessor>          accessors       = {};
+    std::span<const hpk_gtlf_buffer_view>       bufferViews     = {};
+    std::span<const hpk_gltf_buffer>            buffers         = {};
+    std::span<const hpk_gltf_file>              files           = {};
+    std::span<const hpk_gltf_external_asset>    externalAssets  = {};
+    std::span<const hpk_gltf_unique_id>         uniqueIds       = {};
+    std::span<const u8>                         binChunk        = {};
 };
 
 template<arena_t ARENA_T>
@@ -307,6 +335,56 @@ struct glz::from<glz::JSON, std::span<const T>>
     }
 };
 
+template<>
+struct glz::from<glz::JSON, std::span<const hpk_gltf_unique_id>>
+{
+    template<auto OPTS>
+    static void op( std::span<const hpk_gltf_unique_id>& value, glz::is_context auto&& ctx, auto&& it, auto end )
+    {
+        constexpr auto Opts = glz::ws_handled_off<OPTS>();
+
+        if( glz::skip_ws<Opts>( ctx, it, end ) ) return;
+        if( glz::match_invalid_end<'{', Opts>( ctx, it, end ) ) return;
+        if( glz::enter_depth( ctx ) ) return;
+
+        auto itCount = it;
+        u64 count = 0;
+        for( ;; ++count )
+        {
+            if( glz::skip_ws<Opts>( ctx, itCount, end ) ) return;
+            if( '}' == *itCount ) break;
+            if( count && glz::match_invalid_end<',', Opts>( ctx, itCount, end ) ) return;
+
+            glz::skip_value<glz::JSON>::op<Opts>( ctx, itCount, end );
+            if( bool( ctx.error ) ) return;
+            if( glz::parse_ws_colon<Opts>( ctx, itCount, end ) ) return;
+            glz::skip_value<glz::JSON>::op<glz::ws_handled<Opts>()>( ctx, itCount, end );
+            if( bool( ctx.error ) ) return;
+        }
+
+        std::span elems = ArenaNewArray<hpk_gltf_unique_id>( *ctx.pArena, count );
+        for( hpk_gltf_unique_id& uid : elems )
+        {
+            glz::skip_ws<Opts>( ctx, it, end );
+            if( ',' == *it ) ++it;
+
+            std::string_view id = {};
+            glz::parse<glz::JSON>::op<Opts>( id, ctx, it, end );
+            glz::parse_ws_colon<Opts>( ctx, it, end );
+
+            const char* pVal = it;
+            glz::skip_value<glz::JSON>::op<glz::ws_handled<Opts>()>( ctx, it, end );
+
+            uid = { .id = id, .val = { pVal, u64( it - pVal ) } };
+        }
+        it = itCount;
+        glz::match<'}'>( ctx, it );
+        --ctx.depth;
+
+        value = elems;
+    }
+};
+
 template<u64 N>
 struct glz::meta<fixed_string<N>>
 {
@@ -348,28 +426,72 @@ struct hpk_glb_chunk_header
     u32 type;
 };
 
-hpk_gltf_data HpkGltfParseFromBytes( std::span<const u8> bytes, arena_t auto& arena )
+struct hpk_glb3_header
 {
-    const u8* pCursor = &bytes[ 0 ];
+    u32 magic;
+    u32 version;
+    u64 length;
+};
 
-    hpk_glb_header glbHdr = *( const hpk_glb_header* ) pCursor;
-    HT_ASSERT( HPK_GLB_MAGIC == glbHdr.magic );
-    pCursor += sizeof( glbHdr );
+struct hpk_glb3_chunk_header
+{
+    u32 type;
+    u32 encoding;
+    u64 length;
+};
+
+struct hpk_glb_chunks
+{
+    std::string_view    json    = {};
+    std::span<const u8> bin     = {};
+};
+
+inline hpk_glb_chunks HpkGlb2ReadChunks( std::span<const u8> bytes )
+{
+    const u8* pCursor = &bytes[ 0 ] + sizeof( hpk_glb_header );
 
     hpk_glb_chunk_header jsonHdr = *( const hpk_glb_chunk_header* ) pCursor;
     HT_ASSERT( HPK_GLB_CHUNK_TYPE_JSON == jsonHdr.type );
     pCursor += sizeof( jsonHdr );
 
-    auto jsonView = std::string_view{ ( const char* ) pCursor, jsonHdr.length };
-
+    auto json = std::string_view{ ( const char* ) pCursor, jsonHdr.length };
     pCursor += jsonHdr.length;
+
     hpk_glb_chunk_header binHdr = *( const hpk_glb_chunk_header* ) pCursor;
     HT_ASSERT( HPK_GLB_CHUNK_TYPE_BIN == binHdr.type );
     pCursor += sizeof( binHdr );
 
-    auto ctx = hpk_glz_ctx{ .pArena = &arena };
-    hpk_gltf_data data = {};
-    glz::error_ctx err = glz::read<HPK_GLB_GLZ_OPTS>( data, jsonView, ctx );
+    return { .json = json, .bin = std::span{ pCursor, binHdr.length } };
+}
+
+inline hpk_glb_chunks HpkGlb3ReadChunks( std::span<const u8> bytes )
+{
+    const u8* pCursor = &bytes[ 0 ] + sizeof( hpk_glb3_header );
+
+    hpk_glb3_chunk_header jsonHdr = *( const hpk_glb3_chunk_header* ) pCursor;
+    HT_ASSERT( ( HPK_GLB_CHUNK_TYPE_JSON == jsonHdr.type ) && ( 0 == jsonHdr.encoding ) );
+    pCursor += sizeof( jsonHdr );
+
+    auto json = std::string_view{ ( const char* ) pCursor, jsonHdr.length };
+    pCursor += FwdAlignPot( jsonHdr.length, 8 );
+
+    hpk_glb3_chunk_header binHdr = *( const hpk_glb3_chunk_header* ) pCursor;
+    HT_ASSERT( ( HPK_GLB_CHUNK_TYPE_BIN == binHdr.type ) && ( 0 == binHdr.encoding ) );
+    pCursor += sizeof( binHdr );
+
+    return { .json = json, .bin = std::span{ pCursor, binHdr.length } };
+}
+
+hpk_gltf_data HpkGltfParseFromBytes( std::span<const u8> bytes, arena_t auto& arena )
+{
+    hpk_glb_header  glbHdr  = *( const hpk_glb_header* ) &bytes[ 0 ];
+    HT_ASSERT( ( HPK_GLB_MAGIC == glbHdr.magic ) && ( 3 >= glbHdr.version ) );
+
+    hpk_glb_chunks  chunks  = ( 3 == glbHdr.version ) ? HpkGlb3ReadChunks( bytes ) : HpkGlb2ReadChunks( bytes );
+
+    auto            ctx     = hpk_glz_ctx{ .pArena = &arena };
+    hpk_gltf_data   data    = {};
+    glz::error_ctx  err     = glz::read<HPK_GLB_GLZ_OPTS>( data, chunks.json, ctx );
     if( err )
     {
         std::println( stdout, "{} @ {}: {}", glz::meta<glz::error_code>::keys[ u32( err.ec ) ], err.count,
@@ -377,7 +499,7 @@ hpk_gltf_data HpkGltfParseFromBytes( std::span<const u8> bytes, arena_t auto& ar
         HT_ASSERT( !err );
     }
 
-    data.binChunk = std::span{ pCursor, binHdr.length };
+    data.binChunk = chunks.bin;
     return data;
 }
 

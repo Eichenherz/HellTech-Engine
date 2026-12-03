@@ -30,7 +30,7 @@ void* ht_os_virtual_alloc_mirrored( u64 mirrorSizeInBytes );
 template<TRIVIAL_T T>
 std::span<T> ht_virtual_new_array( u64 sizeInElements )
 {
-    return new ( ht_os_virtual_alloc( sizeof( T ) * sizeInElements ) ) T[ sizeInElements ];
+    return { new ( ht_os_virtual_alloc( sizeof( T ) * sizeInElements ) ) T[ sizeInElements ], sizeInElements };
 }
 
 #ifndef HT_BLOCK_SZ_IN_BYTES

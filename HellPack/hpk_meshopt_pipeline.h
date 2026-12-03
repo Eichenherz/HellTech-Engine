@@ -26,7 +26,7 @@ inline meshopt_Stream MeshoptMakeStream( const CONTIGUOUS_RANGE_T auto& range )
     return { .data = &range[ 0 ], .size = sizeof( range[ 0 ] ), .stride = sizeof( range[ 0 ] ) };
 }
 
-inline void MeshoptRemapAttributeBufferInplace( CONTIGUOUS_RANGE_T auto& attrRange, u64 attrElemCount, std::span<const u32> remap )
+inline void MeshoptRemapAttrBuffInplace( CONTIGUOUS_RANGE_T auto& attrRange, u64 attrElemCount, std::span<const u32> remap )
 {
     HT_ASSERT( std::size( attrRange ) );
     HT_ASSERT( ( attrElemCount <= std::size( attrRange ) ) && ( attrElemCount <= std::size( remap ) ) );
@@ -61,14 +61,16 @@ inline void MeshoptReindexAndOptimizeMesh(
 
     if( !std::size( idx ) )
     {
-        idx = borrowed_array<u32>{ virtualArena, std::from_range, std::views::iota( 0u, ( u32 ) std::size( pos ) ) };
+        idx = borrowed_array<u32>{ virtualArena, std::from_range,
+            std::views::iota( 0u, ( u32 ) std::size( pos ) ) };
     }
     if( !std::size( norm ) )
     {
         norm = MeshoptMakeNormalsBuffer( pos, idx, virtualArena );
         pos = borrowed_array<pkd_fp32x3>{ virtualArena, std::from_range,
             idx | std::views::transform( [ &pos ]( u32 i ) { return pos[ i ]; } ) };
-        idx = borrowed_array<u32>{ virtualArena, std::from_range, std::views::iota( 0u, ( u32 ) std::size( norm ) ) };
+        idx = borrowed_array<u32>{ virtualArena, std::from_range,
+            std::views::iota( 0u, ( u32 ) std::size( norm ) ) };
     }
 
     auto scopedArena = scoped_arena{ virtualArena };
@@ -90,8 +92,8 @@ inline void MeshoptReindexAndOptimizeMesh(
     HT_ASSERT( newVtxCount <= vtxCount );
     meshopt_remapIndexBuffer( &idx[ 0 ], &idx[ 0 ], idxCount, &remap[ 0 ] );
 
-    MeshoptRemapAttributeBufferInplace( pos, vtxCount, remap );
-    MeshoptRemapAttributeBufferInplace( norm, vtxCount, remap );
+    MeshoptRemapAttrBuffInplace( pos, vtxCount, remap );
+    MeshoptRemapAttrBuffInplace( norm, vtxCount, remap );
     //MeshoptRemapAttributeBufferInplace( tans, vtxCount, remap );
     //MeshoptRemapAttributeBufferInplace( uvs, vtxCount, remap );
 
@@ -146,7 +148,7 @@ constexpr float HPK_MESHOPT_ATTR_WEIGHTS[]  = {
     HPK_MESHOPT_NORMAL_WEIGHT, HPK_MESHOPT_NORMAL_WEIGHT, HPK_MESHOPT_NORMAL_WEIGHT
 };
 
-inline hpk_meshlet MeshoptSimplifyMeshlet(
+inline hpk_meshlet2 MeshoptSimplifyMeshlet(
     const meshopt_Meshlet&      mlt,
     std::span<u32>              mltVtx,
     std::span<u8>               mltTris,
@@ -164,15 +166,15 @@ inline hpk_meshlet MeshoptSimplifyMeshlet(
     mlt_attr_vector<pkd_fp32x3>	localPos	= GetMeshletLocalAttrStream( pos, mltVtx, mlt.vertex_offset, mlt.vertex_count );
     mlt_attr_vector<pkd_fp32x3>	localNorm   = GetMeshletLocalAttrStream( norm, mltVtx, mlt.vertex_offset, mlt.vertex_count );
     //mlt_attr_vector<float2>	localUVs		= GetMeshletLocalAttrStream( uvs, mltVtx, m.vertex_offset, m.vertex_count );
-    mlt_idx_vector			localIdx	    = std::span{ &mltTris[ mlt.triangle_offset ], mlt.triangle_count * 3 };
+    mlt_idx_vector<u8>			localIdx	= std::span{ &mltTris[ mlt.triangle_offset ], mlt.triangle_count * 3 };
 
-    mlt_idx_vector32        mltTempLod      = { ht_fill, MAX_TRIS_PER_MLT * 3, 0 };
+    mlt_idx_vector<u32>         mltTmpLod   = { ht_fill, MAX_TRIS_PER_MLT * 3, 0 };
     // NOTE: bc we can't have simplify on u8
-    mlt_idx_vector32        mltTempIdx32    = { std::from_range, localIdx | std::views::transform( HtCastTo<u32> ) };
-    float                   lodError        = 0.0f;
+    mlt_idx_vector<u32>         mltTmpIdx32 = { std::from_range, localIdx | std::views::transform( HtCastTo<u32> ) };
+    float                       lodError    = 0.0f;
 
     // NOTE: for mesh-shaders it might be worth it to reorder LOD1's vertices/ triangles to come first in the buffer
-    mltTempLod.resize( meshopt_simplifyWithAttributes( &mltTempLod[ 0 ], &mltTempIdx32[ 0 ],
+    mltTmpLod.resize( meshopt_simplifyWithAttributes( &mltTmpLod[ 0 ], &mltTmpIdx32[ 0 ],
         std::size( localIdx ), &localPos[ 0 ].x, std::size( localPos ),
         sizeof( localPos[ 0 ] ), &localNorm[ 0 ].x,
         sizeof( localNorm[ 0 ] ), HPK_MESHOPT_ATTR_WEIGHTS,
@@ -186,10 +188,50 @@ inline hpk_meshlet MeshoptSimplifyMeshlet(
         //.uvs		= MOV( localUVs ),
         .indices	= MOV( localIdx ),
         // NOTE: the "do we have an LOD level here" is decided through FLT_MAX == lodError
-        .idxLod		= { std::from_range, mltTempLod | std::views::transform( HtCastTo<u8> ) },
-        .lodError	= ( std::size( mltTempLod ) < std::size( localIdx ) ) ? parentMeshLodErr + lodError : FLT_MAX,
+        .idxLod		= { std::from_range, mltTmpLod | std::views::transform( HtCastTo<u8> ) },
+        .lodError	= ( std::size( mltTmpLod ) < std::size( localIdx ) ) ? parentMeshLodErr + lodError : FLT_MAX,
         .vtxCount	= ( u16 ) mlt.vertex_count
     };
+}
+
+std::span<hpk_meshlet> MeshoptClusterize(
+    std::span<const pkd_fp32x3> pos,
+    std::span<const pkd_fp32x3> normals,
+    std::span<const u32>	    indices,
+    meshlet_config			    cfg,
+    virtual_arena&              outArena,
+    virtual_arena&              tmpArena
+) {
+    HT_ASSERT( &outArena != &tmpArena );
+
+    scoped_arena scratch = { tmpArena };
+
+    const u64   srcIdxCount   = std::size( indices );
+    const u64   maxMltCount   = meshopt_buildMeshletsBound( srcIdxCount, cfg.maxVertices, cfg.minTriangles );
+    auto        meshlets      = borrowed_array<meshopt_Meshlet>{ scratch, maxMltCount };
+    auto        mltVtx        = borrowed_array<u32>{ scratch, srcIdxCount };
+    auto        mltTris       = borrowed_array<u8>{ scratch, srcIdxCount };
+
+    meshlets.resize( meshopt_buildMeshletsSpatial( &meshlets[ 0 ], &mltVtx[ 0 ], &mltTris[ 0 ], &indices[ 0 ],
+        srcIdxCount, &pos[ 0 ].x, std::size( pos ), sizeof( pos[ 0 ] ),
+        cfg.maxVertices, cfg.minTriangles, cfg.maxTriangles, cfg.fillWeight ) );
+
+    HT_ASSERT( std::size( meshlets ) < MAX_MESHLETS_PER_MESH );
+
+    std::span mltsOut = ArenaNewArray<hpk_meshlet>( outArena, std::size( meshlets ) );
+    for( auto[ meshopMlt, outMlt ] : std::views::zip( meshlets, mltsOut ) )
+    {
+        meshopt_optimizeMeshlet( &mltVtx[ meshopMlt.vertex_offset ], &mltTris[ meshopMlt.triangle_offset ],
+            meshopMlt.triangle_count, meshopMlt.vertex_count );
+
+        outMlt = {
+            .pos        = GetMeshletLocalAttrStream( pos, mltVtx, meshopMlt.vertex_offset, meshopMlt.vertex_count ),
+            .norm       = GetMeshletLocalAttrStream( normals, mltVtx, meshopMlt.vertex_offset, meshopMlt.vertex_count ),
+            .indices    = std::span{ &mltTris[ meshopMlt.triangle_offset ], meshopMlt.triangle_count * 3 },
+        };
+    }
+
+    return mltsOut;
 }
 
 constexpr u64   MIN_MLT_COUNT_FOR_LOD_STEP  = 4;
@@ -231,7 +273,7 @@ inline inline_array<hpk_meshlets_w_lod, MAX_LOD_LEVELS_COUNT> MeshoptMakeHpkMesh
 
         HT_ASSERT( std::size( meshlets ) < MAX_MESHLETS_PER_MESH );
 
-        std::span mltsOut = ArenaNewArray<hpk_meshlet>( outArena, std::size( meshlets ) );
+        std::span mltsOut = ArenaNewArray<hpk_meshlet2>( outArena, std::size( meshlets ) );
         for( auto[ meshopMlt, outMlt ] : std::views::zip( meshlets, mltsOut ) )
         {
            outMlt = MeshoptSimplifyMeshlet( meshopMlt, mltVtx, mltTris, pos, normals, parentMeshError );
@@ -239,7 +281,7 @@ inline inline_array<hpk_meshlets_w_lod, MAX_LOD_LEVELS_COUNT> MeshoptMakeHpkMesh
 
         lodLevels.emplace_back( mltsOut, parentMeshError );
 
-        float viewErrAtLodMeters = LOD_CUTOFF_ANGLE_RATIO * GRID_SECTOR_DIM_IN_METERS * float( lodIdx + 1 );
+        float viewErrAtLodMeters = LOD_CUTOFF_ANGLE_RATIO * MIN_GRID_SECTOR_DIM_IN_METERS * float( lodIdx + 1 );
 
         const bool stopLodChain = ( viewErrAtLodMeters >= ( 2.0f * meshRadiusInMeters ) ) // NOTE: we need diameter !
             || ( std::size( mltsOut ) <= MIN_MLT_COUNT_FOR_LOD_STEP )

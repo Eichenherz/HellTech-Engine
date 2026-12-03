@@ -355,10 +355,6 @@ constexpr DWORD MakeGenericAccessFlags( file_permission_t openFlags )
 
 	if( openFlags & READ ) { access |= GENERIC_READ; }
 	if( openFlags & WRITE ) { access |= GENERIC_WRITE; }
-	if( ( openFlags & READ ) && ( openFlags & WRITE ) )
-	{
-		access = GENERIC_ALL;
-	}
 	if( openFlags & DELETABLE ) { access |= DELETE; }
 
 	return access;
@@ -472,8 +468,6 @@ void HtOSUnmapView( std::span<const u8> view ) { WIN_CHECK( UnmapViewOfFile( std
 
 void SysFileWriteConcurrentBlocking( void* hFile, u64 offsetInBytes, std::span<const u8> bytes )
 {
-    HT_ASSERT( std::size( bytes ) <= MAXDWORD );
-
     HANDLE hEvent = CreateEventA( nullptr, TRUE, FALSE, nullptr );
     WIN_CHECK( hEvent );
     defer { WIN_CHECK( CloseHandle( hEvent ) ); };
@@ -484,8 +478,7 @@ void SysFileWriteConcurrentBlocking( void* hFile, u64 offsetInBytes, std::span<c
         .hEvent       = hEvent
     };
     
-    if( !WriteFile( hFile, std::data( bytes ), DWORD( std::size( bytes ) ),
-        nullptr, &overlapped ) )
+    if( !WriteFile( hFile, &bytes[ 0 ], ( DWORD ) std::size( bytes ), nullptr, &overlapped ) )
     {
         WIN_CHECK( ERROR_IO_PENDING == GetLastError() );
     }
@@ -493,6 +486,32 @@ void SysFileWriteConcurrentBlocking( void* hFile, u64 offsetInBytes, std::span<c
     DWORD writtenInBytes = 0;
     WIN_CHECK( GetOverlappedResult( hFile, &overlapped, &writtenInBytes, TRUE ) );
     HT_ASSERT( std::size( bytes ) == writtenInBytes );
+}
+
+std::span<u8> SysFileReadConcurrentBlocking( void* hFile, u64 offsetInBytes, u64 readSzInBytes, std::span<u8> ioReadBuff )
+{
+    HT_ASSERT( readSzInBytes <= std::size( ioReadBuff ) );
+
+    HANDLE hEvent = CreateEventA( nullptr, TRUE, FALSE, nullptr );
+    WIN_CHECK( hEvent );
+    defer { WIN_CHECK( CloseHandle( hEvent ) ); };
+
+    OVERLAPPED overlapped   = {
+        .Offset       = ( DWORD ) offsetInBytes,
+        .OffsetHigh   = ( DWORD ) ( offsetInBytes >> 32 ),
+        .hEvent       = hEvent
+    };
+
+    if( !ReadFile( hFile, &ioReadBuff[ 0 ], ( DWORD ) readSzInBytes, nullptr, &overlapped ) )
+    {
+        WIN_CHECK( ERROR_IO_PENDING == GetLastError() );
+    }
+
+    DWORD readInBytes = 0;
+    WIN_CHECK( GetOverlappedResult( hFile, &overlapped, &readInBytes, TRUE ) );
+    HT_ASSERT( readSzInBytes == readInBytes );
+
+    return ioReadBuff.subspan( 0, readSzInBytes );
 }
 
 std::span<u8> SysFileRawReadNBytesBlocking( void* hFile, u64 fileOffsetInBytes, u64 readSzInBytes, std::span<u8> ioReadBuff )

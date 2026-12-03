@@ -57,6 +57,7 @@ void HtOSUnmapView( std::span<const u8> view );
 
 // NOTE: hFile must have been opened with file_access_flags::CONCURRENT, else the kernel serializes per handle
 void SysFileWriteConcurrentBlocking( void* hFile, u64 offsetInBytes, std::span<const u8> bytes );
+std::span<u8> SysFileReadConcurrentBlocking( void* hFile, u64 offsetInBytes, u64 readSzInBytes, std::span<u8> ioReadBuff );
 
 // NOTE: raw reads need to be sector aligned;
 // ioReadBuff must have enough space to hold the sec aligned data, but we only expose the requested data
@@ -101,6 +102,12 @@ u64 SysFileGetSizeInBytes( void* hFile );
 constexpr std::string_view SysPathFileName( std::string_view path )
 {
 	return path.substr( path.find_last_of( "\\/" ) + 1 );
+}
+
+constexpr std::string_view SysPathParentDir( std::string_view path )
+{
+	u64 slash = path.find_last_of( "\\/" );
+	return ( std::string_view::npos == slash ) ? std::string_view{} : path.substr( 0, slash );
 }
 
 constexpr std::string_view SysPathExt( std::string_view path )

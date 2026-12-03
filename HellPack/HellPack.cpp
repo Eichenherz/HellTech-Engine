@@ -49,6 +49,71 @@ thread_local static std::array g_ThreadArenas = {
     virtual_arena{ 2 * GB },
 };
 
+struct hpk_file_buffer
+{
+    void*       hFile   = nullptr;
+    atomic_u64  cursor  = 0;
+
+    hpk_file_buffer() = default;
+    hpk_file_buffer( const sys_path& sysPath ) : hpk_file_buffer{ ( const char* ) sysPath } {}
+    hpk_file_buffer( const char* filePath ) : hFile{ ht_os_create_file( filePath,
+        file_permission_t::READ | file_permission_t::WRITE, file_create_t::OVERWRITE, file_access_t::CONCURRENT ) } {}
+    hpk_file_buffer( std::string_view filePath ) : hpk_file_buffer{ &filePath[ 0 ] } {}
+
+    u64 AppendBytesBlocking( std::span<const u8> rawBytes )
+    {
+        u64 offsetInBytes = SysAtomicAdd64<sys_fence_t::REL>( &cursor, std::size( rawBytes ) );
+        SysFileWriteConcurrentBlocking( hFile, offsetInBytes, rawBytes );
+        return offsetInBytes;
+    }
+
+    std::span<u8> ReadSpan( u64 offsetInBytes, u64 szInBytes, std::span<u8> readBuff )
+    {
+        return SysFileReadConcurrentBlocking( hFile, offsetInBytes, szInBytes, readBuff );
+    }
+
+    void RewindTo( u64 newCursorPosInBytes ) { cursor = newCursorPosInBytes; }
+};
+
+inline void HpkFileBufferClose( hpk_file_buffer& fileBuff )
+{
+    if( 0 == fileBuff.cursor ) { ht_delete_file_by_handle( fileBuff.hFile ); }
+    ht_os_close_file( fileBuff.hFile );
+}
+
+template<TRIVIAL_T T>
+struct concurrent_virtual_array
+{
+    void*       mem             = nullptr;
+    u64         maxCapInBytes   = 0;
+    atomic_u64  elemCount       = 0;
+
+    concurrent_virtual_array( u64 capInBytes ) : mem{ ht_os_virtual_reserve( capInBytes ) }, maxCapInBytes{ capInBytes } {}
+
+    T& append_range( this concurrent_virtual_array& self, std::span<const T> r )
+    {
+        u64 firstIdx = SysAtomicAdd64<sys_fence_t::REL>( &self.elemCount, std::size( r ) );
+        HT_ASSERT( ( ( firstIdx + std::size( r ) ) * sizeof( T ) ) <= self.maxCapInBytes );
+        T* pDst = ( T* ) self.mem + firstIdx;
+        ht_os_virtual_commit( pDst, std::size( r ) * sizeof( T ) );
+        std::ranges::copy( r, pDst );
+        return *pDst;
+    }
+    T& push_back( this concurrent_virtual_array& self, const T& v ) { return self.append_range( { &v, 1 } ); }
+};
+
+struct hpk_ctx
+{
+    hpk_gltf_data                               gltfData        = {};
+    std::span<atomic_u64>                       gltfMeshSeenBmp = {};
+
+    concurrent_virtual_array<raw_node>          nodes           = {1 * GB };
+    concurrent_virtual_array<hpk_meshlet_span>  mltSpans        = {1 * GB };
+    hpk_file_buffer                             mltsFile        = {};
+};
+
+static hpk_ctx* g_pHpkCtx = nullptr;
+
 alignas( HT_CACHE_LINE_SZ ) static std::atomic<u64> g_AtomicJobsCounter = 0;
 
 struct bit_stream
@@ -116,7 +181,7 @@ struct hpk_quantized_lod
     std::span<u8>			payload;
 };
 
-static hpk_quantized_lod HpkQuantizeLODLevel( std::span<const hpk_meshlet> meshlets, virtual_arena& backingArena )
+static hpk_quantized_lod HpkQuantizeLODLevel( std::span<const hpk_meshlet2> meshlets, virtual_arena& backingArena )
 {
     constexpr u64 vtxPosBound   = MAX_VTX_PER_MLT * QUANT_POS_BIT_DEPTH_BOUND;
     constexpr u64 vtxNormBound  = MAX_VTX_PER_MLT;
@@ -128,7 +193,7 @@ static hpk_quantized_lod HpkQuantizeLODLevel( std::span<const hpk_meshlet> meshl
     auto gpuMlts    = borrowed_array{ ArenaNewArray<gpu_meshlet>( backingArena, mltCount ) };
     auto gpuPayload = borrowed_array{ ArenaNewArray<u8>( backingArena, payloadBound * mltCount ) };
 
-	for( const hpk_meshlet& m : meshlets )
+	for( const hpk_meshlet2& m : meshlets )
 	{
 		auto[ aabbMin, aabbMax ] = ComputeAabb( m.pos );
         // NOTE: skip meshlets that collapse to a point
@@ -209,34 +274,6 @@ static hpk_quantized_lod HpkQuantizeLODLevel( std::span<const hpk_meshlet> meshl
     return { .meshlets = gpuMlts, .payload = gpuPayload };
 }
 
-struct hpk_file_buffer
-{
-    void*  hFile   = nullptr;
-    u64    cursor  = 0;
-
-    hpk_file_buffer() = default;
-    hpk_file_buffer( const sys_path& sysPath ) : hpk_file_buffer{ ( const char* ) sysPath } {}
-    hpk_file_buffer( const char* filePath ) : hFile{ ht_os_create_file( filePath,
-        file_permission_t::WRITE | file_permission_t::DELETABLE, file_create_t::OVERWRITE, file_access_t::SEQUENTIAL ) } {}
-    hpk_file_buffer( std::string_view filePath ) : hpk_file_buffer{ std::data( filePath ) } {}
-
-    u64 WriteBlocking( std::span<const u8> rawBytes )
-    {
-        u64 offsetInBytes = cursor;
-        cursor += std::size( rawBytes );
-        SysFileWriteConcurrentBlocking( hFile, offsetInBytes, rawBytes );
-        return offsetInBytes;
-    }
-
-    void RewindTo( u64 newCursorPosInBytes ) { cursor = newCursorPosInBytes; }
-};
-
-inline void HpkFileBufferClose( hpk_file_buffer& fileBuff )
-{
-    if( 0 == fileBuff.cursor ) { ht_delete_file_by_handle( fileBuff.hFile ); }
-    ht_os_close_file( fileBuff.hFile );
-}
-
 // TODO: add one in sys_sync
 inline void AtomicWait( const std::atomic<u64>& waitAddr, u64 waitVal )
 {
@@ -272,43 +309,26 @@ inline std::span<u8> HpkZSTDCompress( ZSTD_CCtx *const pZstdCtx, std::span<const
     return copyMem.subspan( 0, compSize );
 }
 
-static void HpkProcessMeshesParallelJob(
-    std::string_view                        scratchDir,
-    std::span<const sys_path>               glbFilePaths,
-    std::span<virtual_array<raw_node>>      hpkNodes,
-    std::span<virtual_array<hpk_mesh_desc>> hpkMeshes
-) {
-    constexpr u64 NLOD = MAX_LOD_LEVELS_COUNT;
-
+static void HpkClusterizeMeshesParallelJob( const CONTIGUOUS_RANGE_T auto& subtrees )
+{
     virtual_arena& outArena = g_ThreadArenas[ 0 ];
     virtual_arena& tmpArena = g_ThreadArenas[ 1 ];
+
+    defer {
+        // NOTE: to save more mem
+        ht_os_virtual_release( g_ThreadArenas[ 0 ].mem );
+        ht_os_virtual_release( g_ThreadArenas[ 1 ].mem );
+        ht_os_virtual_release( g_ThreadArenas[ 2 ].mem );
+    };
 
     for( ;; )
     {
         u64 currJobIdx = g_AtomicJobsCounter.fetch_add( 1, std::memory_order_relaxed );
-        if( currJobIdx >= std::size( glbFilePaths ) ) break;
+        if( currJobIdx >= std::size( subtrees ) ) break;
 
         scoped_arena<virtual_arena> memScopes[] = { outArena, tmpArena };
 
-        sys_path currInputFile = glbFilePaths[ currJobIdx ];
-
-        void* hGlb = ht_os_create_file( ( const char* ) currInputFile, file_permission_t::READ,
-            file_create_t::OPEN_IF_EXISTS, file_access_t::SEQUENTIAL );
-        std::span<const u8> rawGlbBytes = HtOsCreateROFileMapping( hGlb );
-        defer { HtOSUnmapView( rawGlbBytes ); ht_os_close_file( hGlb ); };
-
-        hpk_gltf_data gltfData = HpkGltfParseFromBytes( rawGlbBytes, tmpArena );
-
-        virtual_array<raw_node>&        outNodes    = hpkNodes[ currJobIdx ];
-        virtual_array<hpk_mesh_desc>&   outMeshes   = hpkMeshes[ currJobIdx ];
-
-        hpk_file_buffer fileBuffs[ NLOD ] = {
-            { sys_path{ "{}\\__blob_{}_lod_{}.hpk", scratchDir, currJobIdx, 0 } },
-            { sys_path{ "{}\\__blob_{}_lod_{}.hpk", scratchDir, currJobIdx, 1 } },
-            { sys_path{ "{}\\__blob_{}_lod_{}.hpk", scratchDir, currJobIdx, 2 } },
-            { sys_path{ "{}\\__blob_{}_lod_{}.hpk", scratchDir, currJobIdx, 3 } }
-        };
-        defer { for( hpk_file_buffer& fileBuff : fileBuffs ) { HpkFileBufferClose( fileBuff ); } };
+        const auto[ uidKeyStr, rootNodeIdx ] = subtrees[ currJobIdx ];
 
         auto LmbdVisitGltfPrim = [ & ](
             const hpk_gltf_data&        gltfDataIn,
@@ -321,78 +341,43 @@ static void HpkProcessMeshesParallelJob(
 
             MeshoptReindexAndOptimizeMesh( rawMesh.pos, rawMesh.idx, rawMesh.norm, outArena );
 
-            float radiusInMeters = ht::length( ( rawMesh.aabbMax - rawMesh.aabbMin ) * 0.5f );
+            std::span<hpk_meshlet> meshlets = MeshoptClusterize( rawMesh.pos, rawMesh.norm, rawMesh.idx,
+                meshlet_config{}, outArena, tmpArena );
 
-            inline_array<hpk_meshlets_w_lod, NLOD> mltsWLod = MeshoptMakeHpkMeshletsWithLodChain( rawMesh.pos,
-                rawMesh.norm, rawMesh.idx, LOD_MESH_LEVEL_RATIO, radiusInMeters, meshlet_config{},
-                outArena, tmpArena );
-
-            std::array<hpk_lod_desc, NLOD> lodInfos = {};
-            for( auto[ mLod, fileBuff, lodInfo ] : std::views::zip( mltsWLod, fileBuffs, lodInfos ) )
+            std::span<aabb_fp32x2> mltBounds = ArenaNewArray<aabb_fp32x2>( tmpArena, std::size( meshlets ) );
+            for( auto[ mlt, bounds ] : std::views::zip( meshlets, mltBounds ) )
             {
-                auto memScope2 = scoped_arena{ outArena };
-
-                hpk_quantized_lod quantLod = HpkQuantizeLODLevel( mLod.meshlets, memScope2 );
-                u64 currentOffset = fileBuff.WriteBlocking( AsBytes( quantLod.meshlets ) );
-                fileBuff.WriteBlocking( quantLod.payload );
-
-                HT_ASSERT( std::size( quantLod.meshlets ) < ( 1 << 17 ) );
-
-                lodInfo = {
-                    .dataBeginInBytes   = currentOffset,
-                    .mltCount           = std::size( quantLod.meshlets ),
-                    .payloadSize        = std::size( quantLod.payload )
-                };
+                bounds = std::make_from_tuple<aabb_fp32x2>( ComputeAabb( mlt.pos ) );
             }
 
-            float4 lodErrs = { FLT_MAX, FLT_MAX, FLT_MAX, FLT_MAX };
-            for( const auto[ lei, lod ] : mltsWLod | std::views::enumerate )
-            {
-                lodErrs[ lei ] = lod.meshLevelError;
-            }
-            outMeshes.push_back( {
+            u64 fileOffsetInBytes = g_pHpkCtx->mltsFile.AppendBytesBlocking( AsBytes( meshlets ) );
+            HT_ASSERT( 0 == ( fileOffsetInBytes % sizeof( hpk_meshlet ) ) );
+            outMlts.push_back( {
                 .hashed     = HpkHashMeshKey( rawMesh.name ),
-                .aabbMin    = ( pkd_fp32x3 ) rawMesh.aabbMin,
-                .aabbMax    = ( pkd_fp32x3 ) rawMesh.aabbMax,
-                .lodErrs    = ( pkd_fp32x4 ) lodErrs,
-                .lods       = lodInfos
+                .firstIdx   = fileOffsetInBytes / sizeof( hpk_meshlet ),
+                .mltCount   = std::size( meshlets )
             } );
         };
 
-        HpkGltfProcessDrawablesHierarchy( gltfData, SysPathFileName( currInputFile ), tmpArena, outNodes,
+        HpkGltfProcessDrawablesHierarchy( g_pHpkCtx->gltfData, uidKeyStr, tmpArena, outNodes,
             LmbdVisitGltfPrim );
     }
-
-    // NOTE: to save more mem
-    ht_os_virtual_release( g_ThreadArenas[ 0 ].mem );
-    ht_os_virtual_release( g_ThreadArenas[ 1 ].mem );
-    ht_os_virtual_release( g_ThreadArenas[ 2 ].mem );
 }
-
-template<typename T>
-constexpr std::vector<T> HpkFlattenAndRelease( std::vector<virtual_array<T>>&& vecOfArrays )
-{
-    std::vector<T> flat = {};
-    for( virtual_array<T>& a : vecOfArrays )
-    {
-        if( !std::size( a ) ) continue;
-
-        flat.append_range( a );
-        ht_os_virtual_release( &a.mem[ 0 ] );
-    }
-    return flat;
-};
 
 auto HpkSortNodes( std::vector<raw_node>&& rawNodes )
 {
-    auto nodeBinKeys = std::vector<u32>( std::size( rawNodes ), {} );
+    HT_ASSERT( std::size( rawNodes ) );
+
+    using key_t = u64;
+
+    auto nodeBinKeys = std::vector<key_t>( std::size( rawNodes ), {} );
     for( auto[ raw, key ] : std::views::zip( rawNodes, nodeBinKeys ) )
     {
-        float3 center  = ht::vec_rot( raw.aabbCenter * raw.toWorld.s, raw.toWorld.r ) + raw.toWorld.t;
-        //float   radius  = ht::length( raw.aabbExtent * raw.toWorld.s ) * 2.0f;
+        float3 center   = ht::vec_rot( raw.aabbCenter * raw.toWorld.s, raw.toWorld.r ) + raw.toWorld.t;
+        float  radius   = ht::length( raw.aabbExtent * raw.toWorld.s );
+        i16x4  hiSecID  = HpkBinToHierarchicalGridSector( center, radius );
 
-        i16x2   secID   = HpkBinPointTo2DGridSector( center );
-                key     = std::bit_cast<u32>( i16x2{ secID.x, secID.y } );
+                key     = std::bit_cast<key_t>( hiSecID );
     }
 
     auto nodeIdxBuff = std::vector<u32>{ std::from_range, std::views::iota( 0u, std::size( rawNodes ) ) };
@@ -402,16 +387,52 @@ auto HpkSortNodes( std::vector<raw_node>&& rawNodes )
     auto sortedNodes = std::vector<raw_node>{ std::from_range, ht::permuted_view( rawNodes, nodeIdxBuff ) };
 
     std::vector<hpk_sector_desc> sectorsVec = {};
-    for( std::span<const u32> secKeyRage : nodeBinKeys | std::views::chunk_by( std::ranges::equal_to{} ) )
+    for( std::span<const key_t> secKeyRage : nodeBinKeys | std::views::chunk_by( std::ranges::equal_to{} ) )
     {
         sectorsVec.push_back( {
             .firstNodeIdx   = u64( &secKeyRage[ 0 ] - &nodeBinKeys[ 0 ] ),
             .nodeCount      = std::size( secKeyRage ),
-            .secID          = std::bit_cast<i16x2>( secKeyRage[ 0 ] )
+            .hiSecID        = std::bit_cast<i16x4>( secKeyRage[ 0 ] )
         } );
     }
 
     return std::tuple{ MOV( sortedNodes ), MOV( sectorsVec ) };
+}
+
+// NOTE: instanced, cluttered and skinned geom does NOT part take here
+void HpkMergeMeshletsIntoSurfacesParallelJob(
+    std::span<const hpk_sector_desc>                hpkSectors,
+    std::span<const raw_node>                       hpkNodeSpan,
+    const ankerl::unordered_dense::map<u64, u32>&   refMeshHashToIdxMap,
+    std::span<const hpk_meshlet_span>               hpkMltSpan,
+    const hpk_file_buffer&                          hpkMeshletsFile
+) {
+    virtual_arena& outArena = g_ThreadArenas[ 0 ];
+    virtual_arena& tmpArena = g_ThreadArenas[ 1 ];
+
+    defer {
+        // NOTE: to save more mem
+        ht_os_virtual_release( g_ThreadArenas[ 0 ].mem );
+        ht_os_virtual_release( g_ThreadArenas[ 1 ].mem );
+        ht_os_virtual_release( g_ThreadArenas[ 2 ].mem );
+    };
+
+    for( ;; )
+    {
+        u64 currJobIdx = g_AtomicJobsCounter.fetch_add( 1, std::memory_order_relaxed );
+        if( currJobIdx >= std::size( hpkSectors ) ) break;
+
+        scoped_arena<virtual_arena> memScopes[] = { outArena, tmpArena };
+
+        auto vrtMeshletBuffer = arena_array<aabb_fp32x2, virtual_arena>{ tmpArena };
+
+        const hpk_sector_desc secDesc = hpkSectors[ currJobIdx ];
+
+        std::span<const raw_node> thisSecNodes = hpkNodeSpan.subspan( secDesc.firstNodeIdx, secDesc.nodeCount );
+
+
+
+    }
 }
 
 i32 main( i32 argc, char** argv  )
@@ -424,58 +445,93 @@ i32 main( i32 argc, char** argv  )
 
 	if( std::size( cliArgs ) < 2 ) HpkExitWithMsg( "Missing arguments\n" );
 
-    auto isDir = std::ranges::find( cliArgs, "--dir" );
+    std::string_view srcFile = cliArgs[ 0 ];
+    if( !fs::exists( srcFile ) ) HpkExitWithMsg( "Scr file does not exist\n" );
 
-    if( std::end( cliArgs ) != isDir )
+    void* hGlb = ht_os_create_file( &srcFile[ 0 ], file_permission_t::READ,
+        file_create_t::OPEN_IF_EXISTS, file_access_t::CONCURRENT );
+    std::span<const u8> rawGlbBytes = HtOsCreateROFileMapping( hGlb );
+    defer { HtOSUnmapView( rawGlbBytes ); ht_os_close_file( hGlb ); };
+
+    std::println( stdout, "Starting HpkGltfParseFromBytes" );
+
+    hpk_gltf_data gltfData = HpkGltfParseFromBytes( rawGlbBytes, g_ThreadArenas[ 0 ] );
+
+    HT_ASSERT( 1 == std::size( gltfData.scenes ) );
+
+    std::vector<decltype( HpkGltfParseUniqueId( {} ) )> subsceneTrees = {};
+
+    for( const auto[ uidKeyStr, rootNodeIdx ]
+        : gltfData.uniqueIds | std::views::transform( HpkGltfParseUniqueId ) )
     {
-        std::string_view dir = isDir[ 1 ];
-        if( !fs::exists( dir ) || !fs::is_directory( dir ) ) HpkExitWithMsg( "Missing dir\n" );
-
-        std::vector<sys_path> glbFilePaths = {};
-        for( const fs::directory_entry& e : fs::directory_iterator{ dir } )
+        if( std::ranges::contains( gltfData.scenes[ gltfData.scene ].nodes, rootNodeIdx ) )
         {
-           if( e.is_regular_file() && ( ".glb" == e.path().extension() ) )
-           {
-               glbFilePaths.emplace_back( e.path().string() );
-           }
+            subsceneTrees.emplace_back( uidKeyStr, rootNodeIdx );
+        }
+    }
+
+    std::span meshSeenBitset = ArenaNewArray<atomic_u64>( g_ThreadArenas[ 0 ],
+        ( std::size( gltfData.meshes ) + 63 ) / 64 );
+    std::ranges::fill( meshSeenBitset, 0 );
+
+    std::println( stdout, "Starting HpkClusterizeMeshesParallelJob" );
+
+    // NOTE: this is global but our hook call thread local data, so safe
+    meshopt_setAllocator(
+        []( size_t szInBytes ) -> void* { return g_ThreadArenas[ 2 ].Alloc( szInBytes, 16 ); },
+        []( void* ) {}
+    );
+
+    auto tmpDir = sys_path{ "{}\\tmpDir", SysPathParentDir( srcFile ) };
+    std::filesystem::create_directories( ( const char* ) tmpDir );
+
+    g_pHpkCtx = new hpk_ctx{
+        .gltfData           = MOV( gltfData ),
+        .gltfMeshSeenBmp    = meshSeenBitset,
+        .mltsFile           = hpk_file_buffer{ sys_path{ "{}\\hpk_clusters_tmp.in", tmpDir } }
+    };
+
+    {
+        std::vector<std::jthread> workers = {};
+        for( u64 _ : std::views::iota( 0u, g_ThreadCount ) )
+        {
+            workers.emplace_back( HpkClusterizeMeshesParallelJob, std::cref( subsceneTrees ) );
+        }
+    }
+/*
+        std::println( stdout, "Running HpkSortNodes" );
+        std::vector<hpk_meshlet_span>   mltSpans    = HpkFlattenAndRelease( MOV( hpkMltSpan ) );
+        std::vector<raw_node>           rawNodes    = HpkFlattenAndRelease( MOV( hpkNodes ) );
+
+        auto[ sortedNodes, sectorsVec ] = HpkSortNodes( MOV( rawNodes ) );
+
+        ankerl::unordered_dense::map<u64, u32> meshHashToIdxMap = {};
+        meshHashToIdxMap.reserve( std::size( mltSpans ) );
+        for( const auto[ mi, md ] : mltSpans | std::views::enumerate )
+        {
+            HT_ASSERT( meshHashToIdxMap.emplace( md.hashed, mi ).second );
         }
 
-        u64 fileCount = std::size( glbFilePaths );
+        // NOTE: DON'T forget to reset the counter
+        g_AtomicJobsCounter = 0;
 
-        auto hpkNodes   = std::vector<virtual_array<raw_node>>( fileCount );
-        auto hpkMeshes  = std::vector<virtual_array<hpk_mesh_desc>>( fileCount );
-        for( auto[ n, m ]
-            : std::views::zip( hpkNodes, hpkMeshes ) )
-        {
-            n   = {{ 1 * GB }};
-            m   = {{ 1 * GB }};
-        }
-
-        auto tmpDir = sys_path{ "{}\\tmpDir", dir };
-        std::filesystem::create_directories( ( const char* ) tmpDir );
-
-        // NOTE: this is global but our hook call thread local data, so safe
-        meshopt_setAllocator(
-            []( size_t szInBytes ) -> void* { return g_ThreadArenas[ 2 ].Alloc( szInBytes, 16 ); },
-            []( void* ) {}
-        );
-
-        std::println( stdout, "Starting HpkProcessMeshesParallel" );
         {
             std::vector<std::jthread> workers = {};
 
             for( u64 _ : std::views::iota( 0u, g_ThreadCount ) )
             {
-                workers.emplace_back( HpkProcessMeshesParallelJob, tmpDir, std::span{ glbFilePaths },
-                    std::span{ hpkNodes }, std::span{ hpkMeshes } );
+                workers.emplace_back( HpkMergeMeshletsIntoSurfacesParallelJob, std::span{ sectorsVec },
+                    std::span{ sortedNodes }, std::cref( meshHashToIdxMap ), std::span{ mltSpans },
+                    std::cref( hpkMeshletsFile ) );
             }
         }
 
+
         std::println( stdout, "Writing .hkp file" );
 
-        auto hpkFileOut = hpk_file_buffer{ cliArgs[ 2 ] }; // TODO: don't hardcode
+        auto hpkFileOut = hpk_file_buffer{ cliArgs[ 1 ] }; // TODO: don't hardcode
         // NOTE: reserve header
-        hpkFileOut.WriteBlocking( std::array<u8, sizeof( hpk_file_header )>{} );
+        hpkFileOut.AppendBytesBlocking( std::array<u8, sizeof( hpk_file_header )>{} );
 
         for( u64 lodIdx = 0; lodIdx < MAX_LOD_LEVELS_COUNT; ++lodIdx )
         {
@@ -490,7 +546,7 @@ i32 main( i32 argc, char** argv  )
                 // NOTE: technically we can leak the handles, but then we won't be able to delete the folder
                 defer { HtOSUnmapView( partMMapped ); ht_os_close_file( hPartFile ); };
 
-                u64 fileOffsetInBytes = hpkFileOut.WriteBlocking( partMMapped );
+                u64 fileOffsetInBytes = hpkFileOut.AppendBytesBlocking( partMMapped );
                 for( hpk_mesh_desc& mesh : batch )
                 {
                     hpk_lod_desc& lod = mesh.lods[ lodIdx ];
@@ -505,15 +561,7 @@ i32 main( i32 argc, char** argv  )
 
         HT_ASSERT( std::size( meshDescVec ) < u64( ~0u ) );
 
-        std::println( stdout, "Running HpkSortNodesAndMeshes" );
-        auto[ sortedNodes, sectorsVec ] = HpkSortNodes( MOV( rawNodes ) );
 
-        ankerl::unordered_dense::map<u64, u32> meshHashToIdxMap = {};
-        meshHashToIdxMap.reserve( std::size( meshDescVec ) );
-        for( const auto[ mi, md ] : meshDescVec | std::views::enumerate )
-        {
-            HT_ASSERT( meshHashToIdxMap.emplace( md.hashed, mi ).second );
-        }
 
         // TODO: maybe rename to render_node ??
         // TODO: when we will add more stuff we'll need to keep a proxy/world_node{ renderNodeIdx; physicsNodeIdx, etc };
@@ -526,11 +574,11 @@ i32 main( i32 argc, char** argv  )
         }
 
         // NOTE: DO NOT MOVE THE ORDER !!!!! otherwise the offset code breaks
-        u64 meshDescOffset  = hpkFileOut.WriteBlocking( AsBytes( meshDescVec ) );
+        u64 meshDescOffset  = hpkFileOut.AppendBytesBlocking( AsBytes( meshDescVec ) );
 
-        u64 nodesOffset     = hpkFileOut.WriteBlocking( AsBytes( renderNodes ) );
+        u64 nodesOffset     = hpkFileOut.AppendBytesBlocking( AsBytes( renderNodes ) );
 
-        u64 secDescOffset   = hpkFileOut.WriteBlocking( AsBytes( sectorsVec ) );
+        u64 secDescOffset   = hpkFileOut.AppendBytesBlocking( AsBytes( sectorsVec ) );
 
         hpk_file_header fileHeader = {
             .magic                      = std::bit_cast<u64>( HPK_MAGIC ),
@@ -549,13 +597,11 @@ i32 main( i32 argc, char** argv  )
 
         hpkFileOut.RewindTo( 0 );
         hpkFileOut.WriteBlocking( { ( const u8* ) &fileHeader, sizeof( fileHeader ) } );
+        */
 
         std::chrono::duration<double, std::milli> elapsedMs = std::chrono::steady_clock::now() - timeStart;
         std::println( stdout, "Done in {:.2f} ms", elapsedMs.count() );
 
         return 0;
-    }
-
-	return 0;
 }
 

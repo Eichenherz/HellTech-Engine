@@ -228,4 +228,20 @@ constexpr raw_mesh_topology_t HpkGltfPrimTopology( hpk_gltf_prim_mode gltfPrimTy
 	return raw_mesh_topology_t::INVALID;
 }
 
+inline auto HpkGltfParseUniqueId( const hpk_gltf_unique_id& uid )
+{
+    constexpr std::string_view NODES_PREFIX = "/nodes/";
+
+    u64 prefixPos = uid.val.find( NODES_PREFIX );
+    HT_ASSERT( std::string_view::npos != prefixPos );
+
+    u64 nodeIdx = ~0ull;
+    std::from_chars( &uid.val[ 0 ] + prefixPos + std::size( NODES_PREFIX ),
+        &uid.val[ 0 ] + std::size( uid.val ), nodeIdx );
+
+    return std::tuple{ fixed_string<256>{ uid.id }, nodeIdx };
+}
+
+
+
 #endif //!__GLTF_HELPER_H__

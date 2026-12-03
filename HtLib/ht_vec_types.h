@@ -19,13 +19,16 @@
 using u8x4		= u8 __attribute__( ( ext_vector_type( 4 ) ) );
 
 using i16x2		= i16 __attribute__( ( ext_vector_type( 2 ) ) );
+using i16x3		= i16 __attribute__( ( ext_vector_type( 3 ) ) );
 using i16x4		= i16 __attribute__( ( ext_vector_type( 4 ) ) );
 
 using u16x2		= u16 __attribute__( ( ext_vector_type( 2 ) ) );
+using u16x3		= u16 __attribute__( ( ext_vector_type( 3 ) ) );
 using u16x4		= u16 __attribute__( ( ext_vector_type( 4 ) ) );
 
 using i32x2		= i32 __attribute__( ( ext_vector_type( 2 ) ) );
 using i32x3	    = i32 __attribute__( ( ext_vector_type( 3 ) ) );
+using i32x4		= i32 __attribute__( ( ext_vector_type( 4 ) ) );
 
 using u32x2		= u32 __attribute__( ( ext_vector_type( 2 ) ) );
 using u32x3	    = u32 __attribute__( ( ext_vector_type( 3 ) ) );
