@@ -112,6 +112,7 @@ constexpr u64 FindNBitRunMask64( u64 mask, u64 runLen )
     return ( BIT_NPOS >> ( 64 - runLen ) ) * FirstSetMask64( folded );
 }
 
+/*
 // NOTE: taken from https://github.com/freebsd/freebsd-src/blob/main/sys/sys/bitstring.h#L271-L312
 constexpr u64 FindNBitRunStart( std::span<const u64>, u64 hintStart, u64 bitRunLen, size_t _size, int _match )
 {
@@ -134,28 +135,29 @@ constexpr u64 FindNBitRunStart( std::span<const u64>, u64 hintStart, u64 bitRunL
         _last -= _BITSTR_BITS, _test = _mask ^ *++_curbitstr )
     {
         if( 0 == _test ) continue;
-        /* Shrink-left every 0-area in _test by maxshft-1 bits. */
+        // Shrink-left every 0-area in _test by maxshft-1 bits.
         for( _shft = _maxshft; ( _shft > 1 ) && ( 0 != ( _test & ( _test + 1 ) ) ); _shft = ( _shft + 1 ) / 2 )
         {
             _test |= _test >> _shft / 2;
         }
 
-        /* Find the start of the first 0-area in _test. */
+        // Find the start of the first 0-area in _test.
         _last = ffsl(~(_test >> 1));
         _value = ( _curbitstr - _bitstr ) * _BITSTR_BITS + _last;
-        /* If there's insufficient space left, give up. */
+        // If there's insufficient space left, give up.
         if( _value + _size > bitRunLen )
         {
             _value = ~0ull;
             break;
         }
         _last += _size - 1;
-        /* If a solution is contained in _test, success! */
+        // If a solution is contained in _test, success!
         if( 0 == _bit_idx( _last ) ) break;
-        /* A solution here needs bits from the next word. */
+        // A solution here needs bits from the next word.
     }
     return _value;
 }
+*/
 
 constexpr u64 Log2Floor( u64 num ) { return std::bit_width( num ) - 1; }
 constexpr u64 Log2Ceil( u64 num ) { return std::bit_width( num ); }

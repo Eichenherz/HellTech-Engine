@@ -20,6 +20,8 @@ namespace fs = std::filesystem;
 #include <ht_math.h>
 #include <System/sys_disk_io.h>
 
+#include "hpk_containers.h"
+
 #include "hpk_gltf_types.h"
 #include "hpk_meshopt_pipeline.h"
 #include "hp_encoding.h"
@@ -31,14 +33,14 @@ namespace fs = std::filesystem;
 #include <zstd.h>
 
 #define ZSTD_CHECK( zstdExpr )                                                          \
-do{                                                                                     \
+do {                                                                                    \
 	constexpr char DEV_ERR_STR[] = RUNTIME_ERR_LINE_FILE_STR;                           \
 	u64 zstdRes = zstdExpr;                                                             \
 	if( ZSTD_isError( zstdRes ) )                                                       \
     {                                                                                   \
         HtPrintErrAndDie( "{} \nERR: {}", DEV_ERR_STR, ZSTD_getErrorName( zstdRes ) );  \
     }                                                                                   \
-}while( 0 )
+} while( 0 )
 
 
 static const u64 g_ThreadCount = 6;
@@ -81,75 +83,18 @@ inline void HpkFileBufferClose( hpk_file_buffer& fileBuff )
     ht_os_close_file( fileBuff.hFile );
 }
 
-template<TRIVIAL_T T>
-struct concurrent_virtual_array
-{
-    void*       mem             = nullptr;
-    u64         maxCapInBytes   = 0;
-    atomic_u64  elemCount       = 0;
-
-    concurrent_virtual_array( u64 capInBytes ) : mem{ ht_os_virtual_reserve( capInBytes ) }, maxCapInBytes{ capInBytes } {}
-
-    T& append_range( this concurrent_virtual_array& self, std::span<const T> r )
-    {
-        u64 firstIdx = SysAtomicAdd64<sys_fence_t::REL>( &self.elemCount, std::size( r ) );
-        HT_ASSERT( ( ( firstIdx + std::size( r ) ) * sizeof( T ) ) <= self.maxCapInBytes );
-        T* pDst = ( T* ) self.mem + firstIdx;
-        ht_os_virtual_commit( pDst, std::size( r ) * sizeof( T ) );
-        std::ranges::copy( r, pDst );
-        return *pDst;
-    }
-    T& push_back( this concurrent_virtual_array& self, const T& v ) { return self.append_range( { &v, 1 } ); }
-};
-
 struct hpk_ctx
 {
-    hpk_gltf_data                               gltfData        = {};
-    std::span<atomic_u64>                       gltfMeshSeenBmp = {};
+    hpk_gltf_data                               gltfData            = {};
 
-    concurrent_virtual_array<raw_node>          nodes           = {1 * GB };
-    concurrent_virtual_array<hpk_meshlet_span>  mltSpans        = {1 * GB };
-    hpk_file_buffer                             mltsFile        = {};
+    hpk_concurrent_sector_map                   concurrentSectorMap = {};
+
+    std::span<atomic_u64>                       atomicMeshSeenBmp   = {};
 };
 
 static hpk_ctx* g_pHpkCtx = nullptr;
 
 alignas( HT_CACHE_LINE_SZ ) static std::atomic<u64> g_AtomicJobsCounter = 0;
-
-struct bit_stream
-{
-    borrowed_array<u64>	qwords          = {};
-    u64					cursorInBits    = 0;  // NOTE: lsb
-
-    auto begin( this auto&& self ) { return std::data( self.qwords ); }
-    auto end( this auto&& self ) { return std::data( self.qwords ) + ( ( self.cursorInBits + 63 ) >> 6 ); }
-
-    void Reset() { qwords.resize( 0 ); cursorInBits = 0; }
-
-    void AppendBits( u32 inBitStream, u32 bitDepth )
-    {
-        HT_ASSERT( bitDepth < 64 );
-        u64     bitStream           = u64( inBitStream ) & ( ( 1ull << bitDepth ) - 1 );
-
-        u64     qwBucket            = cursorInBits >> 6;
-        u32     bitOffset           = cursorInBits & 63;
-        u32     howManyBitWillFit   = 64 - bitOffset;
-        bool    carryOver           = bitDepth > howManyBitWillFit;
-
-        if( u64 sz = std::size( qwords ); sz <= ( qwBucket + u64( carryOver ) ) )
-        {
-            qwords.resize( sz + 64, 0 );
-        }
-
-        qwords[ qwBucket ] |= bitStream << bitOffset;
-        if( carryOver )
-        {
-            qwords[ qwBucket + 1 ] |= ( bitStream >> howManyBitWillFit );
-        }
-
-        cursorInBits += bitDepth;
-    }
-};
 
 /*
 static std::vector<packed_vtx_attr> HpkMeshletPackVtxAttributes( const hpk_meshlet& mlt )
@@ -309,16 +254,12 @@ inline std::span<u8> HpkZSTDCompress( ZSTD_CCtx *const pZstdCtx, std::span<const
     return copyMem.subspan( 0, compSize );
 }
 
-static void HpkClusterizeMeshesParallelJob( const CONTIGUOUS_RANGE_T auto& subtrees )
+static void HpkBinNodesParallelJob( const CONTIGUOUS_RANGE_T auto& subtrees )
 {
-    virtual_arena& outArena = g_ThreadArenas[ 0 ];
-    virtual_arena& tmpArena = g_ThreadArenas[ 1 ];
+    auto localNodesBuff = virtual_array<raw_node>{{ 1 * GB }};
 
     defer {
-        // NOTE: to save more mem
-        ht_os_virtual_release( g_ThreadArenas[ 0 ].mem );
-        ht_os_virtual_release( g_ThreadArenas[ 1 ].mem );
-        ht_os_virtual_release( g_ThreadArenas[ 2 ].mem );
+        ht_os_virtual_release( localNodesBuff.arena.mem );
     };
 
     for( ;; )
@@ -326,45 +267,75 @@ static void HpkClusterizeMeshesParallelJob( const CONTIGUOUS_RANGE_T auto& subtr
         u64 currJobIdx = g_AtomicJobsCounter.fetch_add( 1, std::memory_order_relaxed );
         if( currJobIdx >= std::size( subtrees ) ) break;
 
-        scoped_arena<virtual_arena> memScopes[] = { outArena, tmpArena };
-
         const auto[ uidKeyStr, rootNodeIdx ] = subtrees[ currJobIdx ];
 
-        auto LmbdVisitGltfPrim = [ & ](
-            const hpk_gltf_data&        gltfDataIn,
-            const hpk_gltf_primitive&   gltfPrim,
-            const hpk_mesh_name&        meshKey
-        ) -> void {
-            scoped_arena<virtual_arena> memScopesLmbd[] = { outArena, tmpArena, g_ThreadArenas[ 2 ] };
-            // NOTE: gltf can have shared accessors ! BUT that case is uninteresting and i made my pre export do "atomic" prims
-            raw_mesh rawMesh = HpkProcessGltfPrim( gltfDataIn, gltfPrim, meshKey, outArena );
+        HpkGltfWalkDrawablesSubtree( g_pHpkCtx->gltfData, g_pHpkCtx->gltfData.nodes[ rootNodeIdx ], localNodesBuff );
+    }
 
-            MeshoptReindexAndOptimizeMesh( rawMesh.pos, rawMesh.idx, rawMesh.norm, outArena );
+    for( const raw_node& raw : localNodesBuff )
+    {
+        float3  center  = ht::vec_rot( raw.aabbCenter * raw.toWorld.s, raw.toWorld.r ) + raw.toWorld.t;
+        float   radius  = ht::length( raw.aabbExtent * raw.toWorld.s );
+        i16x4   hiSecID = HpkBinToHierarchicalGridSector( center, radius );
+        u64     key     = std::bit_cast<u64>( hiSecID );
 
-            std::span<hpk_meshlet> meshlets = MeshoptClusterize( rawMesh.pos, rawMesh.norm, rawMesh.idx,
-                meshlet_config{}, outArena, tmpArena );
-
-            std::span<aabb_fp32x2> mltBounds = ArenaNewArray<aabb_fp32x2>( tmpArena, std::size( meshlets ) );
-            for( auto[ mlt, bounds ] : std::views::zip( meshlets, mltBounds ) )
-            {
-                bounds = std::make_from_tuple<aabb_fp32x2>( ComputeAabb( mlt.pos ) );
-            }
-
-            u64 fileOffsetInBytes = g_pHpkCtx->mltsFile.AppendBytesBlocking( AsBytes( meshlets ) );
-            HT_ASSERT( 0 == ( fileOffsetInBytes % sizeof( hpk_meshlet ) ) );
-            outMlts.push_back( {
-                .hashed     = HpkHashMeshKey( rawMesh.name ),
-                .firstIdx   = fileOffsetInBytes / sizeof( hpk_meshlet ),
-                .mltCount   = std::size( meshlets )
-            } );
-        };
-
-        HpkGltfProcessDrawablesHierarchy( g_pHpkCtx->gltfData, uidKeyStr, tmpArena, outNodes,
-            LmbdVisitGltfPrim );
+        concurrent_virtual_array<raw_node>& nodes = *g_pHpkCtx->concurrentSectorMap.GetOrClaimSlot( key );
+        nodes.push_back( raw );
     }
 }
 
-auto HpkSortNodes( std::vector<raw_node>&& rawNodes )
+static void HpkProcessSectorsStaticParallelJob( std::span<const hpk_sector_slot> sectorsSlots )
+{
+    virtual_arena& outArena = g_ThreadArenas[ 0 ];
+    virtual_arena& tmpArena = g_ThreadArenas[ 1 ];
+
+    auto localMltHeadersBuff = virtual_array<hpk_raw_meshlet_header>{{ 512 * MB }};
+    auto localMltPayloadBuff = virtual_array<u8>{{ 512 * MB }};
+
+    defer {
+        // NOTE: to save more mem
+        for( auto& arena : g_ThreadArenas )
+        {
+            arena.RewindBy( arena.Mark() );
+        }
+
+        ht_os_virtual_release( localMltHeadersBuff.arena.mem );
+        ht_os_virtual_release( localMltPayloadBuff.arena.mem );
+    };
+
+    for( ;; )
+    {
+        u64 currJobIdx = g_AtomicJobsCounter.fetch_add( 1, std::memory_order_relaxed );
+        if( currJobIdx >= std::size( sectorsSlots ) ) break;
+
+        std::span<const raw_node> localNodes = sectorsSlots[ currJobIdx ].nodes;
+        for( const raw_node& raw : localNodes )
+        {
+            scoped_arena<virtual_arena> memScopesLmbd[] = { outArena, tmpArena, g_ThreadArenas[ 2 ] };
+
+            // TODO: make this explicit
+            u32x2 meshPrinIdx = std::bit_cast<u32x2>( raw.meshHash );
+
+            const hpk_gltf_mesh&        gltfMesh = g_pHpkCtx->gltfData.meshes[ meshPrinIdx.x ];
+            const hpk_gltf_primitive    gltfPrim = gltfMesh.primitives[ meshPrinIdx.y ];
+
+            raw_mesh rawMesh = HpkProcessGltfPrim( g_pHpkCtx->gltfData, gltfMesh, gltfPrim, outArena );
+
+            MeshoptReindexAndOptimizeMesh( rawMesh.pos, rawMesh.idx, rawMesh.norm, outArena );
+
+            MeshoptClusterize( rawMesh.pos, rawMesh.norm, rawMesh.idx, meshlet_config{}, raw.toWorld, tmpArena,
+                localMltHeadersBuff, localMltPayloadBuff );
+        }
+
+
+
+        //u64     meshBitInBkMask = 1ull << ( meshIdx & 63 );
+        //u64     preAtomicOrVal  = SysAtomicOr64<sys_fence_t::REL>( &meshSeenBmp[ meshIdx >> 6 ],  meshBitInBkMask );
+        //bool    processPrims    = !( preAtomicOrVal & meshBitInBkMask );
+    }
+}
+
+auto HpkSortNodes( std::span<const raw_node> rawNodes )
 {
     HT_ASSERT( std::size( rawNodes ) );
 
@@ -399,47 +370,9 @@ auto HpkSortNodes( std::vector<raw_node>&& rawNodes )
     return std::tuple{ MOV( sortedNodes ), MOV( sectorsVec ) };
 }
 
-// NOTE: instanced, cluttered and skinned geom does NOT part take here
-void HpkMergeMeshletsIntoSurfacesParallelJob(
-    std::span<const hpk_sector_desc>                hpkSectors,
-    std::span<const raw_node>                       hpkNodeSpan,
-    const ankerl::unordered_dense::map<u64, u32>&   refMeshHashToIdxMap,
-    std::span<const hpk_meshlet_span>               hpkMltSpan,
-    const hpk_file_buffer&                          hpkMeshletsFile
-) {
-    virtual_arena& outArena = g_ThreadArenas[ 0 ];
-    virtual_arena& tmpArena = g_ThreadArenas[ 1 ];
-
-    defer {
-        // NOTE: to save more mem
-        ht_os_virtual_release( g_ThreadArenas[ 0 ].mem );
-        ht_os_virtual_release( g_ThreadArenas[ 1 ].mem );
-        ht_os_virtual_release( g_ThreadArenas[ 2 ].mem );
-    };
-
-    for( ;; )
-    {
-        u64 currJobIdx = g_AtomicJobsCounter.fetch_add( 1, std::memory_order_relaxed );
-        if( currJobIdx >= std::size( hpkSectors ) ) break;
-
-        scoped_arena<virtual_arena> memScopes[] = { outArena, tmpArena };
-
-        auto vrtMeshletBuffer = arena_array<aabb_fp32x2, virtual_arena>{ tmpArena };
-
-        const hpk_sector_desc secDesc = hpkSectors[ currJobIdx ];
-
-        std::span<const raw_node> thisSecNodes = hpkNodeSpan.subspan( secDesc.firstNodeIdx, secDesc.nodeCount );
-
-
-
-    }
-}
-
 i32 main( i32 argc, char** argv  )
 {
     std::setvbuf( stdout, nullptr, _IONBF, 0 );
-
-    auto timeStart = std::chrono::steady_clock::now();
 
     auto cliArgs = std::vector<std::string_view>{ argv + 1, argv + argc };
 
@@ -447,6 +380,8 @@ i32 main( i32 argc, char** argv  )
 
     std::string_view srcFile = cliArgs[ 0 ];
     if( !fs::exists( srcFile ) ) HpkExitWithMsg( "Scr file does not exist\n" );
+
+    auto timeStart = std::chrono::steady_clock::now();
 
     void* hGlb = ht_os_create_file( &srcFile[ 0 ], file_permission_t::READ,
         file_create_t::OPEN_IF_EXISTS, file_access_t::CONCURRENT );
@@ -474,7 +409,27 @@ i32 main( i32 argc, char** argv  )
         ( std::size( gltfData.meshes ) + 63 ) / 64 );
     std::ranges::fill( meshSeenBitset, 0 );
 
-    std::println( stdout, "Starting HpkClusterizeMeshesParallelJob" );
+    g_pHpkCtx = new hpk_ctx{
+        .gltfData           = MOV( gltfData ),
+        .atomicMeshSeenBmp  = meshSeenBitset,
+    };
+
+    std::println( stdout, "Starting HpkBinNodesParallelJob" );
+    {
+        std::vector<std::jthread> workers = {};
+        for( u64 _ : std::views::iota( 0u, g_ThreadCount ) )
+        {
+            workers.emplace_back( HpkBinNodesParallelJob<decltype( subsceneTrees )>,
+                std::cref( subsceneTrees ) );
+        }
+    }
+
+    // NOTE: partition works in place
+    auto validSectors = std::span{ std::ranges::partition( g_pHpkCtx->concurrentSectorMap.slots,
+        []( u64 k ){ return ~0ull == k; }, &hpk_sector_slot::sectorKey ) };
+
+    // NOTE: DON'T forget to reset the counter
+    g_AtomicJobsCounter = 0;
 
     // NOTE: this is global but our hook call thread local data, so safe
     meshopt_setAllocator(
@@ -482,29 +437,16 @@ i32 main( i32 argc, char** argv  )
         []( void* ) {}
     );
 
-    auto tmpDir = sys_path{ "{}\\tmpDir", SysPathParentDir( srcFile ) };
-    std::filesystem::create_directories( ( const char* ) tmpDir );
-
-    g_pHpkCtx = new hpk_ctx{
-        .gltfData           = MOV( gltfData ),
-        .gltfMeshSeenBmp    = meshSeenBitset,
-        .mltsFile           = hpk_file_buffer{ sys_path{ "{}\\hpk_clusters_tmp.in", tmpDir } }
-    };
-
+    std::println( stdout, "Running HpkProcessSectorsStaticParallelJob" );
     {
         std::vector<std::jthread> workers = {};
         for( u64 _ : std::views::iota( 0u, g_ThreadCount ) )
         {
-            workers.emplace_back( HpkClusterizeMeshesParallelJob, std::cref( subsceneTrees ) );
+            workers.emplace_back( HpkProcessSectorsStaticParallelJob, validSectors );
         }
     }
-/*
-        std::println( stdout, "Running HpkSortNodes" );
-        std::vector<hpk_meshlet_span>   mltSpans    = HpkFlattenAndRelease( MOV( hpkMltSpan ) );
-        std::vector<raw_node>           rawNodes    = HpkFlattenAndRelease( MOV( hpkNodes ) );
 
-        auto[ sortedNodes, sectorsVec ] = HpkSortNodes( MOV( rawNodes ) );
-
+    /*
         ankerl::unordered_dense::map<u64, u32> meshHashToIdxMap = {};
         meshHashToIdxMap.reserve( std::size( mltSpans ) );
         for( const auto[ mi, md ] : mltSpans | std::views::enumerate )
@@ -512,8 +454,7 @@ i32 main( i32 argc, char** argv  )
             HT_ASSERT( meshHashToIdxMap.emplace( md.hashed, mi ).second );
         }
 
-        // NOTE: DON'T forget to reset the counter
-        g_AtomicJobsCounter = 0;
+
 
         {
             std::vector<std::jthread> workers = {};

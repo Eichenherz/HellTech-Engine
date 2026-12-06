@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef __GLTF_HELPER_H__
-#define __GLTF_HELPER_H__
+#ifndef HPK_GLTF_HELPER_H
+#define HPK_GLTF_HELPER_H
 
 #include <ht_core_types.h>
 #include <ht_vec_types.h>
@@ -244,4 +244,4 @@ inline auto HpkGltfParseUniqueId( const hpk_gltf_unique_id& uid )
 
 
 
-#endif //!__GLTF_HELPER_H__
+#endif //!HPK_GLTF_HELPER_H

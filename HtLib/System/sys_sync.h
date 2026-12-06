@@ -74,6 +74,8 @@ template<sys_fence_t BARRIER>
 u64 SysAtomicOr64( atomic_u64* pAddr, u64 value );
 template<sys_fence_t BARRIER>
 u64 SysAtomicAdd64( atomic_u64* pAddr, u64 value );
+template<sys_fence_t BARRIER>
+u64 SysAtomicMax64( atomic_u64* pAddr, u64 value );
 
 template<sys_fence_t BARRIER>
 u64 SysAtomicRead64( atomic_u64* pAddr );

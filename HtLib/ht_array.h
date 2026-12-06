@@ -64,7 +64,7 @@ struct ht_array : STORAGE_T
     {
         self.reserve( self.elemCount + 1 ); return self.mem[ self.elemCount++ ] = T{ FWD( args )... };
     }
-    void        append_range( this ht_array& self, std::ranges::input_range auto&& r );
+    std::span<T> append_range( this ht_array& self, std::ranges::input_range auto&& r );
     T           pop_back( this ht_array& self ) { HT_ASSERT( 0 != self.elemCount ); return self.mem[ --self.elemCount ]; }
 
     T*          erase( this ht_array& self, const T* pos ) { return self.erase( pos, pos + 1 ); }
@@ -95,8 +95,9 @@ u64 ht_array<T, STORAGE_T>::shrink_by( this ht_array& self, u64 n )
 }
 
 template<TRIVIAL_T T, storage_t<T> STORAGE_T>
-void ht_array<T, STORAGE_T>::append_range( this ht_array& self, std::ranges::input_range auto&& r )
+std::span<T> ht_array<T, STORAGE_T>::append_range( this ht_array& self, std::ranges::input_range auto&& r )
 {
+    u64 oldCount = self.elemCount;
     if constexpr( std::ranges::sized_range<decltype( r )> )
     {
         u64 n = std::ranges::size( r );
@@ -108,6 +109,7 @@ void ht_array<T, STORAGE_T>::append_range( this ht_array& self, std::ranges::inp
     {
         for( auto&& e : r ) self.push_back( e );
     }
+    return { std::data( self ) + oldCount, self.elemCount - oldCount };
 }
 
 template<TRIVIAL_T T, storage_t<T> STORAGE_T>

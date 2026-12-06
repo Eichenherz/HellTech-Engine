@@ -71,11 +71,6 @@ struct hpk_gltf_khr_node_visibility
     bool visible = true;
 };
 
-struct hpk_gltf_caldera_node_place_holder
-{
-    bool placeholder = false;
-};
-
 struct hpk_gltf_ext_mesh_gpu_instancing_attributes
 {
     u32 TRANSLATION = ~0u;
@@ -96,7 +91,6 @@ struct hpk_gltf_ext_mesh_gpu_instancing
 struct hpk_gltf_node_extensions
 {
     hpk_gltf_caldera_player_samples     CALDERA_player_samples      = {};
-    hpk_gltf_caldera_node_place_holder  CALDERA_node_place_holder   = {};
     hpk_gltf_khr_node_visibility        KHR_node_visibility         = {};
     hpk_gltf_ext_mesh_gpu_instancing    EXT_mesh_gpu_instancing     = {};
 };

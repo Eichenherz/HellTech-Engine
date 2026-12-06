@@ -22,13 +22,13 @@ enum class raw_mesh_topology_t : u32
 
 struct raw_mesh
 {
-	hpk_mesh_name               name    = {};
     // NOTE: either vec or pkd_ types would be fine but since we're not exactly doing math we're opting for the latter
     borrowed_array<pkd_fp32x3>  pos     = {};
     borrowed_array<pkd_fp32x3>  norm    = {};
     borrowed_array<u32>         idx     = {};
     float3                      aabbMin = {};
     float3                      aabbMax = {};
+    u64                         hashed  = 0;
     raw_mesh_topology_t         topo    = {};
 };
 
@@ -138,12 +138,15 @@ using mlt_attr_vector = inline_array<T, MAX_VTX_PER_MLT>;
 template<TRIVIAL_T T>
 using mlt_idx_vector = inline_array<T, MAX_TRIS_PER_MLT * 3>;
 
-
-struct hpk_meshlet
+struct hpk_raw_meshlet_header // NOTE: the payload is laid as: [ pos ][ norm ][ idx ]
 {
-    mlt_attr_vector<pkd_fp32x3>	pos		    = {};
-    mlt_attr_vector<pkd_fp32x3>	norm	    = {};
-    mlt_idx_vector<u8>  	    indices	    = {};
+    pkd_fp32x3  aabbMin                 = {};
+    pkd_fp32x3  aabbMax                 = {};
+    u32         offsetInBytes           = 0;
+    u32         fp32x3_AttrSz   : 6     = 0;
+    u32         numAttributes   : 6     = 0;
+    u32         u8_IndicesSz    : 7     = 0;
+    u32         padding         : 13    = 0;
 };
 
 struct hpk_meshlet2
@@ -157,14 +160,6 @@ struct hpk_meshlet2
     u16                         padding     = 0;
 };
 
-// NOTE: will ref a span of [ meshlets ][ payload ] in a bytebuffer or file;
-// this is a higher up hierarchical structure ( kinda like a mesh )
-struct hpk_meshlet_span
-{
-    u64     hashed          = 0;
-    u64     firstIdx : 32   = 0;
-    u64     mltCount : 32   = 0;
-};
 
 constexpr float LOD_MESH_LEVEL_RATIO = 0.25f;
 constexpr u64   LODS_PER_MESHLET = 2; // NOTE: includes the src/lod0

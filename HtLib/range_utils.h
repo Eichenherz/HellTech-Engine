@@ -104,6 +104,14 @@ constexpr auto HtCopyFullRange( std::ranges::contiguous_range auto&& src, std::r
 
 namespace ht::ranges
 {
+    template<std::ranges::input_range R, std::weakly_incrementable O>
+        requires std::indirectly_copyable<std::ranges::iterator_t<R>, O>
+    constexpr O copy( R&& range, O dst )
+    {
+        std::ranges::copy( range, dst );
+        return dst;
+    }
+
     template<
         std::ranges::common_range R,
         std::output_iterator<std::ranges::range_value_t<R>> OutIt,
@@ -139,6 +147,8 @@ namespace ht::ranges
         auto beg = std::ranges::begin( range );
         return std::inclusive_scan( beg, std::ranges::end( range ), beg, op, MOV( init ) );
     }
+
+
 }
 
 #endif // !__RANGE_UTILS_H__

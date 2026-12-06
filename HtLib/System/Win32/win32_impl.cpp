@@ -236,6 +236,33 @@ u64 SysAtomicAdd64( atomic_u64* pAddr, u64 value )
 }
 
 template<sys_fence_t BARRIER>
+u64 SysAtomicMax64( atomic_u64* pAddr, u64 value )
+{
+#ifdef __clang__
+    if constexpr( sys_fence_t::NONE == BARRIER )
+    {
+        return __atomic_fetch_max( pAddr, value, __ATOMIC_RELAXED );
+    }
+    else if constexpr( sys_fence_t::ACQ == BARRIER )
+    {
+        return __atomic_fetch_max( pAddr, value, __ATOMIC_ACQUIRE );
+    }
+    else if constexpr( sys_fence_t::REL == BARRIER )
+    {
+        return __atomic_fetch_max( pAddr, value, __ATOMIC_RELEASE );
+    }
+    else if constexpr( sys_fence_t::SEQ_CST == BARRIER )
+    {
+        return __atomic_fetch_max( pAddr, value, __ATOMIC_SEQ_CST );
+    }
+#else
+#error "SysAtomicMax64 needs clang"
+#endif
+
+    return ~0ull;
+}
+
+template<sys_fence_t BARRIER>
 u64 SysAtomicRead64( atomic_u64* pAddr )
 {
 	if constexpr( sys_fence_t::NONE == BARRIER )
@@ -292,6 +319,10 @@ template u64 SysAtomicAdd64<sys_fence_t::NONE>( atomic_u64*, u64 );
 template u64 SysAtomicAdd64<sys_fence_t::ACQ>( atomic_u64*, u64 );
 template u64 SysAtomicAdd64<sys_fence_t::REL>( atomic_u64*, u64 );
 template u64 SysAtomicAdd64<sys_fence_t::SEQ_CST>( atomic_u64*, u64 );
+template u64 SysAtomicMax64<sys_fence_t::NONE>( atomic_u64*, u64 );
+template u64 SysAtomicMax64<sys_fence_t::ACQ>( atomic_u64*, u64 );
+template u64 SysAtomicMax64<sys_fence_t::REL>( atomic_u64*, u64 );
+template u64 SysAtomicMax64<sys_fence_t::SEQ_CST>( atomic_u64*, u64 );
 template u64 SysAtomicRead64<sys_fence_t::NONE>( atomic_u64* );
 template u64 SysAtomicRead64<sys_fence_t::ACQ>( atomic_u64* );
 template u64 SysAtomicRead64<sys_fence_t::SEQ_CST>( atomic_u64* );

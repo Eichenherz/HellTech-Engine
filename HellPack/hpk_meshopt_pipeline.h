@@ -66,11 +66,11 @@ inline void MeshoptReindexAndOptimizeMesh(
     }
     if( !std::size( norm ) )
     {
-        norm = MeshoptMakeNormalsBuffer( pos, idx, virtualArena );
-        pos = borrowed_array<pkd_fp32x3>{ virtualArena, std::from_range,
-            idx | std::views::transform( [ &pos ]( u32 i ) { return pos[ i ]; } ) };
-        idx = borrowed_array<u32>{ virtualArena, std::from_range,
-            std::views::iota( 0u, ( u32 ) std::size( norm ) ) };
+        norm    = MeshoptMakeNormalsBuffer( pos, idx, virtualArena );
+        pos     = borrowed_array<pkd_fp32x3>{ virtualArena, std::from_range,
+                    idx | std::views::transform( [ &pos ]( u32 i ) { return pos[ i ]; } ) };
+        idx     = borrowed_array<u32>{ virtualArena, std::from_range,
+                    std::views::iota( 0u, ( u32 ) std::size( norm ) ) };
     }
 
     auto scopedArena = scoped_arena{ virtualArena };
@@ -82,20 +82,17 @@ inline void MeshoptReindexAndOptimizeMesh(
         //MeshoptMakeStream( uvs )
     };
 
-    u64 vtxCount = std::size( pos );
-    u64 idxCount = std::size( idx );
+    auto    remap       = borrowed_array<u32>{ scopedArena, std::size( pos ) };
+    u64     newVtxCount = meshopt_generateVertexRemapMulti( &remap[ 0 ], &idx[ 0 ], std::size( idx ),
+        std::size( pos ), attrStreams, std::size( attrStreams ) );
 
-    auto remap = borrowed_array<u32>{ scopedArena, vtxCount };
-    u64 newVtxCount = meshopt_generateVertexRemapMulti( &remap[ 0 ], &idx[ 0 ], idxCount,
-        vtxCount, attrStreams, std::size( attrStreams ) );
+    HT_ASSERT( newVtxCount <= std::size( pos ) );
+    meshopt_remapIndexBuffer( &idx[ 0 ], &idx[ 0 ], std::size( idx ), &remap[ 0 ] );
 
-    HT_ASSERT( newVtxCount <= vtxCount );
-    meshopt_remapIndexBuffer( &idx[ 0 ], &idx[ 0 ], idxCount, &remap[ 0 ] );
-
-    MeshoptRemapAttrBuffInplace( pos, vtxCount, remap );
-    MeshoptRemapAttrBuffInplace( norm, vtxCount, remap );
-    //MeshoptRemapAttributeBufferInplace( tans, vtxCount, remap );
-    //MeshoptRemapAttributeBufferInplace( uvs, vtxCount, remap );
+    MeshoptRemapAttrBuffInplace( pos, std::size( pos ), remap );
+    MeshoptRemapAttrBuffInplace( norm, std::size( pos ), remap );
+    //MeshoptRemapAttributeBufferInplace( tans, std::size( pos ), remap );
+    //MeshoptRemapAttributeBufferInplace( uvs, std::size( pos ), remap );
 
     pos.resize( newVtxCount );
     norm.resize( newVtxCount );
@@ -103,7 +100,8 @@ inline void MeshoptReindexAndOptimizeMesh(
     //uvs.resize( newVtxCount );
 }
 
-inline std::vector<u8> MeshoptGenerateVtxUVLocksFromSimplification(
+inline std::vector<u8>
+MeshoptGenerateVtxUVLocksFromSimplification(
     u32						vtxCount,
     std::span<const u32>	remap,
     std::span<const float2> texCoords
@@ -194,16 +192,16 @@ inline hpk_meshlet2 MeshoptSimplifyMeshlet(
     };
 }
 
-std::span<hpk_meshlet> MeshoptClusterize(
-    std::span<const pkd_fp32x3> pos,
-    std::span<const pkd_fp32x3> normals,
-    std::span<const u32>	    indices,
-    meshlet_config			    cfg,
-    virtual_arena&              outArena,
-    virtual_arena&              tmpArena
+inline void MeshoptClusterize(
+    std::span<const pkd_fp32x3>             pos,
+    std::span<const pkd_fp32x3>             normals,
+    std::span<const u32>	                indices,
+    meshlet_config			                cfg,
+    const trs_t&                            parentNodeXform,
+    virtual_arena&                          tmpArena,
+    virtual_array<hpk_raw_meshlet_header>&  rawMltHeaders,
+    virtual_array<u8>&                      rawMltPayload
 ) {
-    HT_ASSERT( &outArena != &tmpArena );
-
     scoped_arena scratch = { tmpArena };
 
     const u64   srcIdxCount   = std::size( indices );
@@ -216,22 +214,45 @@ std::span<hpk_meshlet> MeshoptClusterize(
         srcIdxCount, &pos[ 0 ].x, std::size( pos ), sizeof( pos[ 0 ] ),
         cfg.maxVertices, cfg.minTriangles, cfg.maxTriangles, cfg.fillWeight ) );
 
-    HT_ASSERT( std::size( meshlets ) < MAX_MESHLETS_PER_MESH );
-
-    std::span mltsOut = ArenaNewArray<hpk_meshlet>( outArena, std::size( meshlets ) );
-    for( auto[ meshopMlt, outMlt ] : std::views::zip( meshlets, mltsOut ) )
+    for( meshopt_Meshlet meshoptMlt : meshlets )
     {
-        meshopt_optimizeMeshlet( &mltVtx[ meshopMlt.vertex_offset ], &mltTris[ meshopMlt.triangle_offset ],
-            meshopMlt.triangle_count, meshopMlt.vertex_count );
+        meshopt_optimizeMeshlet( &mltVtx[ meshoptMlt.vertex_offset ], &mltTris[ meshoptMlt.triangle_offset ],
+            meshoptMlt.triangle_count, meshoptMlt.vertex_count );
 
-        outMlt = {
-            .pos        = GetMeshletLocalAttrStream( pos, mltVtx, meshopMlt.vertex_offset, meshopMlt.vertex_count ),
-            .norm       = GetMeshletLocalAttrStream( normals, mltVtx, meshopMlt.vertex_offset, meshopMlt.vertex_count ),
-            .indices    = std::span{ &mltTris[ meshopMlt.triangle_offset ], meshopMlt.triangle_count * 3 },
-        };
+        mlt_attr_vector<pkd_fp32x3> localPosBuff = GetMeshletLocalAttrStream( pos, mltVtx,
+            meshoptMlt.vertex_offset, meshoptMlt.vertex_count );
+        mlt_attr_vector<pkd_fp32x3> localNormBuff = GetMeshletLocalAttrStream( normals, mltVtx,
+            meshoptMlt.vertex_offset, meshoptMlt.vertex_count );
+
+        HT_ASSERT( std::size( localPosBuff ) == std::size( localNormBuff ) );
+
+        mlt_idx_vector<u8> localIdxBuff = std::span{ &mltTris[ meshoptMlt.triangle_offset ], meshoptMlt.triangle_count * 3 };
+
+        for( pkd_fp32x3& pos : localPosBuff )
+        {
+            pos = parentNodeXform.t + ht::vec_rot( float3( pos ) * parentNodeXform.s, parentNodeXform.r );
+        }
+
+        for( pkd_fp32x3& norm : localNormBuff )
+        {
+            norm = pkd_fp32x3( ht::normalize( ht::vec_rot( norm, parentNodeXform.r ) ) );
+        }
+
+        auto[ aabbMin, aabbMax ] = ComputeAabb( localPosBuff );
+
+        u64 buffOffset = &( rawMltPayload.append_range( AsBytes( localPosBuff ) )[ 0 ] ) - &rawMltPayload[ 0 ];
+        rawMltPayload.append_range( AsBytes( localNormBuff ) );
+        rawMltPayload.append_range( localIdxBuff );
+
+        rawMltHeaders.push_back( {
+            .aabbMin        = aabbMin,
+            .aabbMax        = aabbMax,
+            .offsetInBytes  = ( u32 ) buffOffset,
+            .fp32x3_AttrSz  = ( u32 ) std::size( localPosBuff ),
+            .numAttributes  = 2,
+            .u8_IndicesSz   = ( u32 ) std::size( localIdxBuff )
+        } );
     }
-
-    return mltsOut;
 }
 
 constexpr u64   MIN_MLT_COUNT_FOR_LOD_STEP  = 4;
