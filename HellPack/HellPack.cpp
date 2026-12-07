@@ -8,8 +8,6 @@ namespace fs = std::filesystem;
 #include <ranges>
 #include <chrono>
 
-#include <ankerl/unordered_dense.h>
-
 #include <ht_core_types.h>
 #include <ht_error.h>
 #include <ht_vec_types.h>
@@ -28,6 +26,8 @@ namespace fs = std::filesystem;
 #include "hp_bcn_compression.h"
 #include "gltf_loader.h"
 #include "hp_types_internal.h"
+
+#include "hpk_bvh.h"
 
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
@@ -85,36 +85,14 @@ inline void HpkFileBufferClose( hpk_file_buffer& fileBuff )
 
 struct hpk_ctx
 {
-    hpk_gltf_data                               gltfData            = {};
-
-    hpk_concurrent_sector_map                   concurrentSectorMap = {};
-
-    std::span<atomic_u64>                       atomicMeshSeenBmp   = {};
+    hpk_gltf_data               gltfData            = {};
+    hpk_concurrent_sector_map   concurrentSectorMap = {};
+    std::span<atomic_u64>       atomicMeshSeenBmp   = {};
 };
 
 static hpk_ctx* g_pHpkCtx = nullptr;
 
 alignas( HT_CACHE_LINE_SZ ) static std::atomic<u64> g_AtomicJobsCounter = 0;
-
-/*
-static std::vector<packed_vtx_attr> HpkMeshletPackVtxAttributes( const hpk_meshlet& mlt )
-{
-	std::vector<packed_vtx_attr> packedVtxAttrs( mlt.vtxCount );
-	for( u64 vai = 0; vai < mlt.vtxCount; ++vai )
-	{
-		pkd_fp32x3 n = mlt.norm[ vai ];
-		float4 t	= mlt.tan[ vai ];
-		float2 uv	= mlt.uvs[ vai ];
-
-		packedVtxAttrs[ vai ] = {
-			.encodedTBN = EncodeTanFrame( n, { t.x, t.y, t.z }, t.w ),
-			.encodedUVs = { meshopt_quantizeHalf( uv.x ), meshopt_quantizeHalf( uv.y ) }
-		};
-	}
-
-	return packedVtxAttrs;
-}
-*/
 
 constexpr bool validatePosEncoding      = true;
 constexpr bool validateNormalEncoding   = true;
@@ -284,13 +262,14 @@ static void HpkBinNodesParallelJob( const CONTIGUOUS_RANGE_T auto& subtrees )
     }
 }
 
-static void HpkProcessSectorsStaticParallelJob( std::span<const hpk_sector_slot> sectorsSlots )
+static void HpkCreateSectorsStaticSurfacesParallelJob( std::span<const hpk_sector_slot> sectorsSlots )
 {
     virtual_arena& outArena = g_ThreadArenas[ 0 ];
     virtual_arena& tmpArena = g_ThreadArenas[ 1 ];
 
-    auto localMltHeadersBuff = virtual_array<hpk_raw_meshlet_header>{{ 512 * MB }};
-    auto localMltPayloadBuff = virtual_array<u8>{{ 512 * MB }};
+    auto sectorPosBuff  = virtual_array<pkd_fp32x3>{{ 256 * MB }};
+    auto sectorAttrBuff = virtual_array<pkd_fp32x3>{{ 256 * MB }};
+    auto sectorMltBuff  = virtual_array<hpk_mlt_desc>{{ 512 * MB }};
 
     defer {
         // NOTE: to save more mem
@@ -299,8 +278,9 @@ static void HpkProcessSectorsStaticParallelJob( std::span<const hpk_sector_slot>
             arena.RewindBy( arena.Mark() );
         }
 
-        ht_os_virtual_release( localMltHeadersBuff.arena.mem );
-        ht_os_virtual_release( localMltPayloadBuff.arena.mem );
+        ht_os_virtual_release( sectorPosBuff.arena.mem );
+        ht_os_virtual_release( sectorAttrBuff.arena.mem );
+        ht_os_virtual_release( sectorMltBuff.arena.mem );
     };
 
     for( ;; )
@@ -308,10 +288,22 @@ static void HpkProcessSectorsStaticParallelJob( std::span<const hpk_sector_slot>
         u64 currJobIdx = g_AtomicJobsCounter.fetch_add( 1, std::memory_order_relaxed );
         if( currJobIdx >= std::size( sectorsSlots ) ) break;
 
-        std::span<const raw_node> localNodes = sectorsSlots[ currJobIdx ].nodes;
-        for( const raw_node& raw : localNodes )
+        sectorPosBuff.clear();
+        sectorAttrBuff.clear();
+        sectorMltBuff.clear();
+
+        scoped_arena<virtual_arena> memScopesJob[] = { outArena, tmpArena, g_ThreadArenas[ 2 ] };
+
+        const hpk_sector_slot& thisSector = sectorsSlots[ currJobIdx ];
+        // NOTE: we wanna do this first so we get a better quant gird for the morton sort later
+        i16x4   secKey          = std::bit_cast<i16x4>( thisSector.sectorKey );
+        float   secScale        = float( MIN_GRID_SECTOR_DIM_IN_METERS << secKey.z );
+        float2  secCenter       = ( ht::vec_cast<float2>( secKey.xy ) + 0.5f ) * secScale;
+        float3  secWorldCenter  = { secCenter.x, 0.0f, secCenter.y };
+
+        for( const raw_node& raw : thisSector.nodes )
         {
-            scoped_arena<virtual_arena> memScopesLmbd[] = { outArena, tmpArena, g_ThreadArenas[ 2 ] };
+            scoped_arena<virtual_arena> memScopesSec[] = { outArena, tmpArena, g_ThreadArenas[ 2 ] };
 
             // TODO: make this explicit
             u32x2 meshPrinIdx = std::bit_cast<u32x2>( raw.meshHash );
@@ -321,53 +313,105 @@ static void HpkProcessSectorsStaticParallelJob( std::span<const hpk_sector_slot>
 
             raw_mesh rawMesh = HpkProcessGltfPrim( g_pHpkCtx->gltfData, gltfMesh, gltfPrim, outArena );
 
-            MeshoptReindexAndOptimizeMesh( rawMesh.pos, rawMesh.idx, rawMesh.norm, outArena );
+            MeshoptNormalizeAndReindexMesh( rawMesh.pos, rawMesh.idx, rawMesh.norm, outArena );
 
-            MeshoptClusterize( rawMesh.pos, rawMesh.norm, rawMesh.idx, meshlet_config{}, raw.toWorld, tmpArena,
-                localMltHeadersBuff, localMltPayloadBuff );
+            trs_t toSector = { .t = raw.toWorld.t - secWorldCenter, .r = raw.toWorld.r, .s = raw.toWorld.s };
+
+            u32 globalVtxIdOffset = ( u32 ) std::size( sectorPosBuff );
+            std::span<pkd_fp32x3> currMeshPos = sectorPosBuff.append_range( rawMesh.pos );
+
+            for( pkd_fp32x3& pos : currMeshPos )
+            {
+                pos = toSector.t + ht::vec_rot( float3( pos ) * toSector.s, toSector.r );
+            }
+
+            std::span<pkd_fp32x3> currMeshNorm = sectorAttrBuff.append_range( rawMesh.norm );
+            for( pkd_fp32x3& norm : currMeshNorm )
+            {
+                norm = pkd_fp32x3( ht::normalize( ht::vec_rot( norm, toSector.r ) ) );
+            }
+
+            // NOTE: ideally we'd do the initial clusterization after the whole sector is assembled;
+            // but my current machine is pretty low tier
+            std::span<hpk_mlt_desc> currMlts = sectorMltBuff.append_range( MeshoptClusterize( currMeshPos,
+                rawMesh.idx, meshlet_config{}, tmpArena, outArena ) );
+
+            for( hpk_mlt_desc& mlt : currMlts )
+            {
+                for( u32& localVtxId : mlt.vtxIds )
+                {
+                    localVtxId += globalVtxIdOffset;
+                }
+            }
         }
+        // NOTE: bc we're tight on memory,
+        // we can safely release the raw_nodes of this sector after "expanding" the geometry
+        ht_os_virtual_release( thisSector.nodes.mem );
+
+        std::span<hpk_surf> sectorSurfaces = {};
+        {
+            scoped_arena<virtual_arena> memScopesMerge[] = { outArena, tmpArena };
+
+            std::span mortonSortedMlts = HpkMortonSortPrims_PLOC<hpk_mlt_desc>(
+                sectorMltBuff, secScale, tmpArena, outArena );
+
+            auto LmdbSurfStopHeuristic = [ secScale ]( float3 mergedAabb ) -> bool
+            {
+                constexpr float ALLOWANCE = 4.0f;
+                return ht::all( ( ALLOWANCE * mergedAabb ) > secScale );
+            };
+            auto[ bvh2Nodes, numRoots ] = HpkBuildBvh2_PLOC<hpk_mlt_desc>(
+                mortonSortedMlts, outArena, LmdbSurfStopHeuristic );
+
+            sectorMltBuff.clear();
+            sectorSurfaces = ArenaNewArray<hpk_surf>( g_ThreadArenas[ 2 ], numRoots );
+            for( u32 ri = 0; ri < numRoots; ++ri )
+            {
+                inline_array<u32, 64> bvhStack = { ri };
+
+                u32 firstMltIdx = std::size( sectorMltBuff );
+
+                while( std::size( bvhStack ) )
+                {
+                    hpk_ploc_bhv_node node = bvh2Nodes[ bvhStack.pop_back() ];
+                    if( node.isLeaf )
+                    {
+                        sectorMltBuff.push_back( mortonSortedMlts[ node.firstIdx ] );
+                        continue;
+                    }
+                    bvhStack.append_range( std::array{ node.firstIdx + 1u, node.firstIdx } );
+                }
+
+                sectorSurfaces[ ri ] = {
+                    .aabbMin = bvh2Nodes[ ri ].aabbMin,
+                    .aabbMax = bvh2Nodes[ ri ].aabbMax,
+                    .firstMlt = firstMltIdx,
+                    .mltCount = ( u32 ) ( std::size( sectorMltBuff ) - firstMltIdx )
+                };
+            }
+        }
+        /*
+        for( const hpk_surf& surf : sectorSurfaces )
+        {
+            // NOTE: temp assemble the surf
+            auto memScopeSurf = scoped_arena{ tmpArena };
 
 
+
+            // NOTE: bring the meshlets to surf space
+            float3 surfCenter = ( ( float3 ) surf.aabbMax + ( float3 ) surf.aabbMin ) * 0.5f;
+            for( float3& v : vtxBuff ) { v -= surfCenter; }
+
+            // NOTE: build lod chain
+
+            // NOTE: quantize
+        }
+        */
 
         //u64     meshBitInBkMask = 1ull << ( meshIdx & 63 );
         //u64     preAtomicOrVal  = SysAtomicOr64<sys_fence_t::REL>( &meshSeenBmp[ meshIdx >> 6 ],  meshBitInBkMask );
         //bool    processPrims    = !( preAtomicOrVal & meshBitInBkMask );
     }
-}
-
-auto HpkSortNodes( std::span<const raw_node> rawNodes )
-{
-    HT_ASSERT( std::size( rawNodes ) );
-
-    using key_t = u64;
-
-    auto nodeBinKeys = std::vector<key_t>( std::size( rawNodes ), {} );
-    for( auto[ raw, key ] : std::views::zip( rawNodes, nodeBinKeys ) )
-    {
-        float3 center   = ht::vec_rot( raw.aabbCenter * raw.toWorld.s, raw.toWorld.r ) + raw.toWorld.t;
-        float  radius   = ht::length( raw.aabbExtent * raw.toWorld.s );
-        i16x4  hiSecID  = HpkBinToHierarchicalGridSector( center, radius );
-
-                key     = std::bit_cast<key_t>( hiSecID );
-    }
-
-    auto nodeIdxBuff = std::vector<u32>{ std::from_range, std::views::iota( 0u, std::size( rawNodes ) ) };
-
-    ht::kv_qsort( &nodeBinKeys[ 0 ], &nodeIdxBuff[ 0 ], std::size( nodeBinKeys ) );
-
-    auto sortedNodes = std::vector<raw_node>{ std::from_range, ht::permuted_view( rawNodes, nodeIdxBuff ) };
-
-    std::vector<hpk_sector_desc> sectorsVec = {};
-    for( std::span<const key_t> secKeyRage : nodeBinKeys | std::views::chunk_by( std::ranges::equal_to{} ) )
-    {
-        sectorsVec.push_back( {
-            .firstNodeIdx   = u64( &secKeyRage[ 0 ] - &nodeBinKeys[ 0 ] ),
-            .nodeCount      = std::size( secKeyRage ),
-            .hiSecID        = std::bit_cast<i16x4>( secKeyRage[ 0 ] )
-        } );
-    }
-
-    return std::tuple{ MOV( sortedNodes ), MOV( sectorsVec ) };
 }
 
 i32 main( i32 argc, char** argv  )
@@ -437,12 +481,12 @@ i32 main( i32 argc, char** argv  )
         []( void* ) {}
     );
 
-    std::println( stdout, "Running HpkProcessSectorsStaticParallelJob" );
+    std::println( stdout, "Starting HpkProcessSectorsStaticParallelJob" );
     {
         std::vector<std::jthread> workers = {};
         for( u64 _ : std::views::iota( 0u, g_ThreadCount ) )
         {
-            workers.emplace_back( HpkProcessSectorsStaticParallelJob, validSectors );
+            workers.emplace_back( HpkCreateSectorsStaticSurfacesParallelJob, validSectors );
         }
     }
 

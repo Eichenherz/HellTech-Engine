@@ -143,6 +143,11 @@ namespace ht
         self.shrink_by( n );
         return n;
     }
+
+    constexpr u64 offset_in( const std::ranges::contiguous_range auto& r, const std::ranges::range_value_t<decltype( r )>& elem )
+    {
+        return &elem - &r[ 0 ];
+    }
 }
 
 template<typename S> requires requires { S::CAN_GROW; }

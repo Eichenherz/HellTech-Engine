@@ -51,7 +51,7 @@ inline borrowed_array<pkd_fp32x3> MeshoptMakeNormalsBuffer(
 // NOTE: no fetch optimization meshlets emit their own contiguous vertex slices into the global VB,
 // which already gives optimal fetch locality
 // TODO: maybe use a different arena ????
-inline void MeshoptReindexAndOptimizeMesh(
+inline void MeshoptNormalizeAndReindexMesh(
     borrowed_array<pkd_fp32x3>& pos,
     borrowed_array<u32>&        idx,
     borrowed_array<pkd_fp32x3>& norm,
@@ -98,6 +98,8 @@ inline void MeshoptReindexAndOptimizeMesh(
     norm.resize( newVtxCount );
     //tans.resize( newVtxCount );
     //uvs.resize( newVtxCount );
+
+    HT_ASSERT( std::size( pos ) == std::size( norm ) );
 }
 
 inline std::vector<u8>
@@ -192,16 +194,17 @@ inline hpk_meshlet2 MeshoptSimplifyMeshlet(
     };
 }
 
-inline void MeshoptClusterize(
+inline std::span<hpk_mlt_desc> MeshoptClusterize(
     std::span<const pkd_fp32x3>             pos,
-    std::span<const pkd_fp32x3>             normals,
     std::span<const u32>	                indices,
     meshlet_config			                cfg,
-    const trs_t&                            parentNodeXform,
     virtual_arena&                          tmpArena,
-    virtual_array<hpk_raw_meshlet_header>&  rawMltHeaders,
-    virtual_array<u8>&                      rawMltPayload
+    virtual_arena&                          outArena
 ) {
+    HT_ASSERT( &outArena != &tmpArena );
+    // TODO: don't check against hardcoded
+    HT_ASSERT( ( cfg.maxVertices <= MAX_VTX_PER_MLT ) && ( cfg.maxTriangles <= MAX_TRIS_PER_MLT ) );
+
     scoped_arena scratch = { tmpArena };
 
     const u64   srcIdxCount   = std::size( indices );
@@ -214,45 +217,30 @@ inline void MeshoptClusterize(
         srcIdxCount, &pos[ 0 ].x, std::size( pos ), sizeof( pos[ 0 ] ),
         cfg.maxVertices, cfg.minTriangles, cfg.maxTriangles, cfg.fillWeight ) );
 
-    for( meshopt_Meshlet meshoptMlt : meshlets )
+    std::span<hpk_mlt_desc> mltDescs = ArenaNewArray<hpk_mlt_desc>( outArena, std::size( meshlets ) );
+
+    for( auto[ meshoptMlt, mltDesc ] : std::views::zip( meshlets, mltDescs ) )
     {
         meshopt_optimizeMeshlet( &mltVtx[ meshoptMlt.vertex_offset ], &mltTris[ meshoptMlt.triangle_offset ],
             meshoptMlt.triangle_count, meshoptMlt.vertex_count );
 
-        mlt_attr_vector<pkd_fp32x3> localPosBuff = GetMeshletLocalAttrStream( pos, mltVtx,
-            meshoptMlt.vertex_offset, meshoptMlt.vertex_count );
-        mlt_attr_vector<pkd_fp32x3> localNormBuff = GetMeshletLocalAttrStream( normals, mltVtx,
-            meshoptMlt.vertex_offset, meshoptMlt.vertex_count );
+        auto mltVtxIds = std::span<u32>{ &mltVtx[ meshoptMlt.vertex_offset ], meshoptMlt.vertex_count };
+        auto mltTriOut = std::span<u8>{ &mltTris[ meshoptMlt.triangle_offset ], meshoptMlt.triangle_count * 3 };
 
-        HT_ASSERT( std::size( localPosBuff ) == std::size( localNormBuff ) );
+        HT_ASSERT( ( std::size( mltVtxIds ) <= MAX_VTX_PER_MLT ) && ( std::size( mltTriOut ) <= MAX_TRIS_PER_MLT * 3 ) );
 
-        mlt_idx_vector<u8> localIdxBuff = std::span{ &mltTris[ meshoptMlt.triangle_offset ], meshoptMlt.triangle_count * 3 };
+        auto[ aabbMin, aabbMax
+            ] = ComputeAabb( ht::permuted_view( pos, mltVtxIds ) );
 
-        for( pkd_fp32x3& pos : localPosBuff )
-        {
-            pos = parentNodeXform.t + ht::vec_rot( float3( pos ) * parentNodeXform.s, parentNodeXform.r );
-        }
-
-        for( pkd_fp32x3& norm : localNormBuff )
-        {
-            norm = pkd_fp32x3( ht::normalize( ht::vec_rot( norm, parentNodeXform.r ) ) );
-        }
-
-        auto[ aabbMin, aabbMax ] = ComputeAabb( localPosBuff );
-
-        u64 buffOffset = &( rawMltPayload.append_range( AsBytes( localPosBuff ) )[ 0 ] ) - &rawMltPayload[ 0 ];
-        rawMltPayload.append_range( AsBytes( localNormBuff ) );
-        rawMltPayload.append_range( localIdxBuff );
-
-        rawMltHeaders.push_back( {
-            .aabbMin        = aabbMin,
-            .aabbMax        = aabbMax,
-            .offsetInBytes  = ( u32 ) buffOffset,
-            .fp32x3_AttrSz  = ( u32 ) std::size( localPosBuff ),
-            .numAttributes  = 2,
-            .u8_IndicesSz   = ( u32 ) std::size( localIdxBuff )
-        } );
+        mltDesc = {
+            .vtxIds     = mltVtxIds,
+            .mltTris    = mltTriOut,
+            .aabbMin    = aabbMin,
+            .aabbMax    = aabbMax
+        };
     }
+
+    return mltDescs;
 }
 
 constexpr u64   MIN_MLT_COUNT_FOR_LOD_STEP  = 4;

@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef __HT_UTILS_H__
-#define __HT_UTILS_H__
+#ifndef HT_UTILS_H
+#define HT_UTILS_H
 
 #include <new>
 #include <bit>
@@ -9,6 +9,7 @@
 #include <immintrin.h>
 
 #include <ht_core_types.h>
+#include <ht_vec_types.h>
 #include <ht_error.h>
 
 constexpr u64 GB = 1ull << 30;
@@ -233,20 +234,16 @@ namespace ht
     inline u32 pext( u32 src, u32 mask ) { return _pext_u32( src, mask ); }
     inline u64 pext( u64 src, u64 mask ) { return _pext_u64( src, mask ); }
 }
+
 // NOTE: from https://github.com/Forceflow/libmorton/blob/main/include/libmorton/morton_BMI.h
+// NOTE: https://www.forceflow.be/2016/11/25/using-the-bmi2-instruction-set-to-encode-decode-morton-codes/
 constexpr u64 BMI_2D_X_MASK = 0x5555555555555555;
 constexpr u64 BMI_2D_Y_MASK = 0xAAAAAAAAAAAAAAAA;
-
-template<typename T>
-concept UVEC_T = std::unsigned_integral<decltype( T::y )>;
-
-template<typename T>
-concept IVEC_T = std::signed_integral<decltype( T::y )>;
 
 template<UINT_T morton_t, UINT_T comp_t>
 morton_t MortonEncode2D( comp_t x, comp_t y )
 {
-    static_assert( 2 * sizeof( comp_t ) <= sizeof( morton_t ) );
+    HT_ASSERT( ( 2 * std::bit_width( x | y ) ) <= ( 8 * sizeof( morton_t ) ) );
 
     return ht::pdep( ( morton_t ) x, ( morton_t ) BMI_2D_X_MASK )
         | ht::pdep( ( morton_t ) y, ( morton_t ) BMI_2D_Y_MASK );
@@ -259,11 +256,41 @@ template<UVEC_T vec_t, UINT_T morton_t>
 vec_t MortonDecode2D( morton_t m )
 {
     using comp_t = std::remove_cvref_t<decltype( vec_t{}.x )>;
-    static_assert( 2 * sizeof( comp_t ) <= sizeof( morton_t ) );
+    HT_ASSERT( std::bit_width( m ) <= ( 2 * 8 * sizeof( comp_t ) ) );
 
     return {
         ( comp_t ) ht::pext( m, ( morton_t ) BMI_2D_X_MASK ),
         ( comp_t ) ht::pext( m, ( morton_t ) BMI_2D_Y_MASK )
+    };
+}
+
+constexpr u64 BMI_3D_X_MASK = 0x9249249249249249;
+constexpr u64 BMI_3D_Y_MASK = 0x2492492492492492;
+constexpr u64 BMI_3D_Z_MASK = 0x4924924924924924;
+
+template<UINT_T morton_t, UINT_T comp_t>
+morton_t MortonEncode3D( comp_t x, comp_t y, comp_t z )
+{
+    HT_ASSERT( ( 3 * std::bit_width( x | y | z ) ) <= ( 8 * sizeof( morton_t ) ) );
+
+    return ht::pdep( ( morton_t ) x, ( morton_t ) BMI_3D_X_MASK )
+        | ht::pdep( ( morton_t ) y, ( morton_t ) BMI_3D_Y_MASK )
+        | ht::pdep( ( morton_t ) z, ( morton_t ) BMI_3D_Z_MASK );
+}
+
+template<UINT_T morton_t, UVEC_T vec_t>
+morton_t MortonEncode3D( vec_t v ) { return MortonEncode3D<morton_t>( v.x, v.y, v.z ); }
+
+template<UVEC_T vec_t, UINT_T morton_t>
+vec_t MortonDecode3D( morton_t m )
+{
+    using comp_t = std::remove_cvref_t<decltype( vec_t{}.x )>;
+    HT_ASSERT( std::bit_width( m ) <= ( 3 * 8 * sizeof( comp_t ) ) );
+
+    return {
+        ( comp_t ) ht::pext( m, ( morton_t ) BMI_3D_X_MASK ),
+        ( comp_t ) ht::pext( m, ( morton_t ) BMI_3D_Y_MASK ),
+        ( comp_t ) ht::pext( m, ( morton_t ) BMI_3D_Z_MASK ),
     };
 }
 
@@ -276,4 +303,4 @@ constexpr u32 GetImgMipCount( u32 width, u32 height )
     return ( u32 ) std::bit_width( std::max( width, height ) );
 }
 
-#endif // !__HT_UTILS_H__
+#endif // !HT_UTILS_H

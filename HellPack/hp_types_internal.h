@@ -138,7 +138,15 @@ using mlt_attr_vector = inline_array<T, MAX_VTX_PER_MLT>;
 template<TRIVIAL_T T>
 using mlt_idx_vector = inline_array<T, MAX_TRIS_PER_MLT * 3>;
 
-struct hpk_raw_meshlet_header // NOTE: the payload is laid as: [ pos ][ norm ][ idx ]
+struct hpk_mlt_desc
+{
+    inline_array<u32, MAX_VTX_PER_MLT>      vtxIds  = {};
+    inline_array<u8, MAX_TRIS_PER_MLT * 3>  mltTris = {};
+    float3                                  aabbMin = {};
+    float3                                  aabbMax = {};
+};
+
+struct hpk_raw_mlt_header
 {
     pkd_fp32x3  aabbMin                 = {};
     pkd_fp32x3  aabbMax                 = {};
@@ -147,6 +155,14 @@ struct hpk_raw_meshlet_header // NOTE: the payload is laid as: [ pos ][ norm ][ 
     u32         numAttributes   : 6     = 0;
     u32         u8_IndicesSz    : 7     = 0;
     u32         padding         : 13    = 0;
+};
+
+struct hpk_surf
+{
+    pkd_fp32x3  aabbMin     = {};
+    pkd_fp32x3  aabbMax     = {};
+    u32         firstMlt    = 0;
+    u32         mltCount    = 0;
 };
 
 struct hpk_meshlet2

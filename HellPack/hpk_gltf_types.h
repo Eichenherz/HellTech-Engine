@@ -249,7 +249,7 @@ struct hpk_glz_ctx
 
 };
 
-constexpr glz::opts HPK_GLB_GLZ_OPTS = { .null_terminated = false, .error_on_unknown_keys = false };
+constexpr glz::opts HPK_GLB_GLZ_OPTS = { .null_terminated = true, .error_on_unknown_keys = false };
 
 using namespace std::string_view_literals;
 
@@ -473,6 +473,8 @@ inline hpk_glb_chunks HpkGlb3ReadChunks( std::span<const u8> bytes )
     HT_ASSERT( ( HPK_GLB_CHUNK_TYPE_BIN == binHdr.type ) && ( 0 == binHdr.encoding ) );
     pCursor += sizeof( binHdr );
 
+    HT_ASSERT( u64( ( &bytes[ 0 ] + std::size( bytes ) ) - ( pCursor + binHdr.length ) ) < sizeof( hpk_glb3_chunk_header ) );
+
     return { .json = json, .bin = std::span{ pCursor, binHdr.length } };
 }
 
@@ -482,6 +484,11 @@ hpk_gltf_data HpkGltfParseFromBytes( std::span<const u8> bytes, arena_t auto& ar
     HT_ASSERT( ( HPK_GLB_MAGIC == glbHdr.magic ) && ( 3 >= glbHdr.version ) );
 
     hpk_glb_chunks  chunks  = ( 3 == glbHdr.version ) ? HpkGlb3ReadChunks( bytes ) : HpkGlb2ReadChunks( bytes );
+
+    if constexpr( HPK_GLB_GLZ_OPTS.null_terminated )
+    {
+        HT_ASSERT( '\0' == chunks.json[ std::size( chunks.json ) - 1 ] );
+    }
 
     auto            ctx     = hpk_glz_ctx{ .pArena = &arena };
     hpk_gltf_data   data    = {};

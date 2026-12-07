@@ -82,6 +82,19 @@ inline auto ComputeAabb( std::span<const pkd_fp32x3> vertices )
 	return std::tuple{ min, max };
 }
 
+inline auto ComputeAabb( std::ranges::forward_range auto&& vertices )
+{
+	float3 min = *std::ranges::begin( vertices );
+	float3 max = min;
+
+	for( float3 vtx : vertices )
+	{
+		min = ht::min( min, vtx );
+		max = ht::max( max, vtx );
+	}
+	return std::tuple{ min, max };
+}
+
 HT_FORCEINLINE auto MergeAabbPair( float3 aMin, float3 aMax, float3 bMin, float3 bMax )
 {
 	return std::tuple{ ht::min( aMin, bMin ), ht::max( aMax, bMax ) };

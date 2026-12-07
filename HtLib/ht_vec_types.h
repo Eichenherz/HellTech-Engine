@@ -250,6 +250,12 @@ HT_FORCEINLINE DirectX::XMVECTOR XM_CALLCONV DX_XMLoadFloat4( float4 v )
 	return DirectX::XMLoadFloat4( &xm );
 }
 
+template<typename T>
+concept UVEC_T = std::unsigned_integral<std::remove_cvref_t<decltype( T{}.y )>>;
+
+template<typename T>
+concept IVEC_T = std::signed_integral<std::remove_cvref_t<decltype( T{}.y )>>;
+
 #else
 
 #include <ht_core_types.h>
