@@ -19,10 +19,10 @@
 
 struct hpk_ploc_bhv_node
 {
-    pkd_fp32x3  aabbMin             = {};
-    pkd_fp32x3  aabbMax             = {};
-    u32         firstIdx    : 30    = 0;
-    u32         isLeaf      : 1     = 0;
+    float3  aabbMin             = {};
+    float3  aabbMax             = {};
+    u32     firstIdx    : 30    = 0;
+    u32     isLeaf      : 1     = 0;
 };
 
 inline u64 HpkFindClosestNode_PLOC( std::span<const hpk_ploc_bhv_node> nodes, const u64 idx, const u64 searchRadius )
@@ -30,9 +30,7 @@ inline u64 HpkFindClosestNode_PLOC( std::span<const hpk_ploc_bhv_node> nodes, co
     u64 begMergeRangeIdx = ( idx > searchRadius ) ? idx - searchRadius : 0;
     u64 endMergeRangeIdx = ( idx + searchRadius + 1 < std::size( nodes ) ) ? idx + searchRadius + 1 : std::size( nodes );
 
-    const hpk_ploc_bhv_node& firstNode = nodes[ idx ];
-    float3 min0 = firstNode.aabbMin;
-    float3 max0 = firstNode.aabbMax;
+    const hpk_ploc_bhv_node& n0 = nodes[ idx ];
 
     u64     bestIdx     = 0;
     float   bestArea    = FLT_MAX;
@@ -40,17 +38,15 @@ inline u64 HpkFindClosestNode_PLOC( std::span<const hpk_ploc_bhv_node> nodes, co
     {
         if( idx == ni ) continue;
 
-        const hpk_ploc_bhv_node& secondNode = nodes[ ni ];
-        float3 min1 = secondNode.aabbMin;
-        float3 max1 = secondNode.aabbMax;
+        const hpk_ploc_bhv_node& n1 = nodes[ ni ];
 
-        float3  mergedExt   = ht::max( max0, max1 ) - ht::min( min0, min1 );
+        float3  mergedExt   = ht::max( n0.aabbMax, n1.aabbMax ) - ht::min( n0.aabbMin, n1.aabbMin );
         float   halfArea    = ht::dot( mergedExt, mergedExt.yzx );
 
         bool    better      = halfArea < bestArea;
 
                 bestArea    = better ? halfArea : bestArea;
-                bestIdx     = better ? ni        : bestIdx;
+                bestIdx     = better ? ni       : bestIdx;
     }
 
     return bestIdx;
@@ -66,11 +62,10 @@ inline std::span<PRIM_T> HpkMortonSortPrims_PLOC(
     auto memScope = scoped_arena{ tmpArena };
 
     std::span<u64> mltMortonKeyBuff = ArenaNewArray<u64>( memScope, std::size( mltHeadersBuff ) );
-    // TODO: might need a different quant scheme bc our grid covers 2d sectors !
     for( auto[ mlt, mortonKey ]
         : std::views::zip( mltHeadersBuff, mltMortonKeyBuff ) )
     {
-        float3  center          = ( ( float3 ) mlt.aabbMax + ( float3 ) mlt.aabbMin ) * 0.5f;
+        float3  center          = ( mlt.aabbMax + mlt.aabbMin ) * 0.5f;
         float3  scaledCenter    = ( ( center / sectorScale ) + 1.0f ) * 0.5f;
         // NOTE: bc we can't use floats directly for morton encoding we'll use the max available range
         u32x3   quantCenter     = ht::vec_cast<u32x3>( ht::round( scaledCenter * ( float ) ( ( 1u << 21 ) - 1 ) ) );
@@ -149,25 +144,23 @@ inline hpk_bvh2 HpkBuildBvh2_PLOC( std::span<const PRIM_T> prims, virtual_arena&
                 HT_ASSERT( currBvhIdx >= 2 );
                 currBvhIdx -= 2;
 
-                bvh2Nodes[ currBvhIdx + 0 ] = currentNodes[ cni ];
-                bvh2Nodes[ currBvhIdx + 1 ] = currentNodes[ mergedIdx ];
+                const hpk_ploc_bhv_node& n0 = currentNodes[ cni ];
+                const hpk_ploc_bhv_node& n1 = currentNodes[ mergedIdx ];
 
-                float3 min0 = currentNodes[ cni ].aabbMin;
-                float3 max0 = currentNodes[ cni ].aabbMax;
-                float3 min1 = currentNodes[ mergedIdx ].aabbMin;
-                float3 max1 = currentNodes[ mergedIdx ].aabbMax;
+                bvh2Nodes[ currBvhIdx + 0 ] = n0;
+                bvh2Nodes[ currBvhIdx + 1 ] = n1;
 
                 hpk_ploc_bhv_node parent = {
-                    .aabbMin    = ht::min( min0, min1 ),
-                    .aabbMax    = ht::max( max0, max1 ),
+                    .aabbMin    = ht::min( n0.aabbMin, n1.aabbMin ),
+                    .aabbMax    = ht::max( n0.aabbMax, n1.aabbMax ),
                     .firstIdx   = ( u32 ) currBvhIdx
                 };
 
-                if( LmbdStopHeuristic( ( float3 ) parent.aabbMax - ( float3 ) parent.aabbMin ) )
+                if( LmbdStopHeuristic( parent.aabbMax - parent.aabbMin ) )
                 {
                     currBvhIdx += 2;
-                    bvh2Nodes[ numRoots++ ] = currentNodes[ cni ];
-                    bvh2Nodes[ numRoots++ ] = currentNodes[ mergedIdx ];
+                    bvh2Nodes[ numRoots++ ] = n0;
+                    bvh2Nodes[ numRoots++ ] = n1;
                     continue;
                 }
 

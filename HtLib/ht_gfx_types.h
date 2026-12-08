@@ -15,7 +15,7 @@ struct trs_t
     quat4	r;
     float3	s;
 
-    explicit constexpr operator float4x3() const { return TrsToFloat4x3RowMaj( t, r, s ); }
+    HT_FORCEINLINE explicit constexpr operator float4x3() const { return TrsToFloat4x3RowMaj( t, r, s ); }
 };
 
 HT_FORCEINLINE trs_t GltfComposePackedTRS( trs_t parent, trs_t child )
@@ -33,24 +33,16 @@ struct packed_trs
     pkd_fp32x4  r;
     pkd_fp32x3	s;
 
-    constexpr packed_trs() = default;
-    constexpr packed_trs( pkd_fp32x3 t, pkd_fp32x4 r, pkd_fp32x3 s ) : t{ t }, r{ r }, s{ s } {}
-    constexpr packed_trs( const trs_t& v ) : t{ v.t }, r{ v.r }, s{ v.s } {}
-    constexpr operator trs_t() const { return { .t = t, .r = r, .s = s }; }
+                    constexpr packed_trs() = default;
+    HT_FORCEINLINE  constexpr packed_trs( pkd_fp32x3 t, pkd_fp32x4 r, pkd_fp32x3 s ) : t{ t }, r{ r }, s{ s } {}
+    HT_FORCEINLINE  constexpr packed_trs( const trs_t& v ) : t{ v.t }, r{ v.r }, s{ v.s } {}
+    HT_FORCEINLINE  constexpr operator trs_t() const { return { .t = t, .r = r, .s = s }; }
 };
 
 constexpr packed_trs IDENTITY_TRS = {
     { 0.0f, 0.0f, 0.0f },
     { 0.0f, 0.0f, 0.0f, 1.0f },
     { 1.0f, 1.0f, 1.0f }
-};
-
-struct vertex_attrs
-{
-	float2	octNormal;
-	float	tanAngle;
-	float	u, v;
-	u8		tanSign;
 };
 
 HT_DEF_STRUCT_W_HASH( world_node,

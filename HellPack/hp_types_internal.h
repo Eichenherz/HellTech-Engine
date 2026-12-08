@@ -148,21 +148,21 @@ struct hpk_mlt_desc
 
 struct hpk_raw_mlt_header
 {
-    pkd_fp32x3  aabbMin                 = {};
-    pkd_fp32x3  aabbMax                 = {};
-    u32         offsetInBytes           = 0;
-    u32         fp32x3_AttrSz   : 6     = 0;
-    u32         numAttributes   : 6     = 0;
-    u32         u8_IndicesSz    : 7     = 0;
-    u32         padding         : 13    = 0;
+    float3  aabbMin                 = {};
+    float3  aabbMax                 = {};
+    u32     offsetInBytes           = 0;
+    u32     fp32x3_AttrSz   : 6     = 0;
+    u32     numAttributes   : 6     = 0;
+    u32     u8_IndicesSz    : 7     = 0;
+    u32     padding         : 13    = 0;
 };
 
 struct hpk_surf
 {
-    pkd_fp32x3  aabbMin     = {};
-    pkd_fp32x3  aabbMax     = {};
-    u32         firstMlt    = 0;
-    u32         mltCount    = 0;
+    float3  aabbMin     = {};
+    float3  aabbMax     = {};
+    u32     firstMlt    = 0;
+    u32     mltCount    = 0;
 };
 
 struct hpk_meshlet2
@@ -191,20 +191,20 @@ inline u64 HpkHashMeshKey( const hpk_mesh_name& key )
     return ankerl::unordered_dense::hash<std::string_view>{}( key );
 }
 
-inline i16x4 HpkBinToHierarchicalGridSector( float3 worldPos, float radius )
+inline i16x4 HpkBinToHierarchicalGridCell( float3 worldPos, float radius )
 {
-    constexpr u32 SEC_LOG2 = std::countr_zero( MIN_GRID_SECTOR_DIM_IN_METERS );
+    constexpr u32 SEC_LOG2 = std::countr_zero( MIN_GRID_CELL_DIM_IN_METERS );
 
     u32     gridMip     = Log2Ceil( u32( 2.0f * radius ) >> SEC_LOG2 );
-    // NOTE: bc we've exported from gLTF we need to pick .xz
-    float2  floorPos    = ht::floor( worldPos ).xz; // NOTE: floor for negative numbers
+    // NOTE: bc we've exported from gLTF .xz is the `ground` plane
+    float3  floorPos    = ht::floor( worldPos ); // NOTE: floor for negative numbers
 
     // NOTE: + 0.5f bc of the int16 range [-32768, 32767 ] is centered on -0.5f
     HT_ASSERT( ht::all( ht::abs( floorPos + 0.5f ) <= INT16_MAX + 0.5f ) );
 
-    i16x2   sector      = ht::vec_cast<i16x2>( floorPos ) >> i32( SEC_LOG2 + gridMip );
+    i16x3   cell      = ht::vec_cast<i16x3>( floorPos ) >> i32( SEC_LOG2 + gridMip );
 
-    return { sector.x, sector.y, ( i16 ) gridMip, 0 }; // NOTE: top bits zero to guarantee the key correctness
+    return { cell.x, cell.y, cell.z, ( i16 ) gridMip };
 }
 
 #endif // !HELLTECH_HP_TYPES_INTERNAL_H

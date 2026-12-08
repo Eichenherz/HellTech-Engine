@@ -29,6 +29,17 @@ namespace fs = std::filesystem;
 
 #include "hpk_bvh.h"
 
+#include <ittnotify.h>
+
+struct itt_section
+{
+    itt_section(){ __itt_resume(); }
+    ~itt_section(){ __itt_pause(); }
+
+    NO_MOVE();
+    NO_COPY();
+};
+
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 
@@ -85,9 +96,9 @@ inline void HpkFileBufferClose( hpk_file_buffer& fileBuff )
 
 struct hpk_ctx
 {
-    hpk_gltf_data               gltfData            = {};
-    hpk_concurrent_sector_map   concurrentSectorMap = {};
-    std::span<atomic_u64>       atomicMeshSeenBmp   = {};
+    hpk_gltf_data           gltfData            = {};
+    hpk_concurrent_cell_map concurrentCellMap   = {};
+    std::span<atomic_u64>   atomicMeshSeenBmp   = {};
 };
 
 static hpk_ctx* g_pHpkCtx = nullptr;
@@ -252,24 +263,25 @@ static void HpkBinNodesParallelJob( const CONTIGUOUS_RANGE_T auto& subtrees )
 
     for( const raw_node& raw : localNodesBuff )
     {
-        float3  center  = ht::vec_rot( raw.aabbCenter * raw.toWorld.s, raw.toWorld.r ) + raw.toWorld.t;
-        float   radius  = ht::length( raw.aabbExtent * raw.toWorld.s );
-        i16x4   hiSecID = HpkBinToHierarchicalGridSector( center, radius );
-        u64     key     = std::bit_cast<u64>( hiSecID );
+        float3  center      = ht::vec_rot( raw.aabbCenter * raw.toWorld.s, raw.toWorld.r ) + raw.toWorld.t;
+        float   radius      = ht::length( raw.aabbExtent * raw.toWorld.s );
+        i16x4   hiCellID    = HpkBinToHierarchicalGridCell( center, radius );
+        u64     key         = std::bit_cast<u64>( hiCellID );
 
-        concurrent_virtual_array<raw_node>& nodes = *g_pHpkCtx->concurrentSectorMap.GetOrClaimSlot( key );
+        concurrent_virtual_array<raw_node>& nodes = *g_pHpkCtx->concurrentCellMap.GetOrClaimSlot( key );
         nodes.push_back( raw );
     }
 }
 
-static void HpkCreateSectorsStaticSurfacesParallelJob( std::span<const hpk_sector_slot> sectorsSlots )
+static void HpkCreateCellsStaticSurfacesParallelJob( std::span<const hpk_cell_slot> cellsSlots )
 {
     virtual_arena& outArena = g_ThreadArenas[ 0 ];
     virtual_arena& tmpArena = g_ThreadArenas[ 1 ];
 
-    auto sectorPosBuff  = virtual_array<pkd_fp32x3>{{ 256 * MB }};
-    auto sectorAttrBuff = virtual_array<pkd_fp32x3>{{ 256 * MB }};
-    auto sectorMltBuff  = virtual_array<hpk_mlt_desc>{{ 512 * MB }};
+    // NOTE: keep as `pkd_fp32x3` bc of limited mem
+    auto cellPosBuff    = virtual_array<pkd_fp32x3>{{ 256 * MB }};
+    auto cellAttrBuff   = virtual_array<pkd_fp32x3>{{ 256 * MB }};
+    auto cellMltBuff    = virtual_array<hpk_mlt_desc>{{ 512 * MB }};
 
     defer {
         // NOTE: to save more mem
@@ -278,30 +290,29 @@ static void HpkCreateSectorsStaticSurfacesParallelJob( std::span<const hpk_secto
             arena.RewindBy( arena.Mark() );
         }
 
-        ht_os_virtual_release( sectorPosBuff.arena.mem );
-        ht_os_virtual_release( sectorAttrBuff.arena.mem );
-        ht_os_virtual_release( sectorMltBuff.arena.mem );
+        ht_os_virtual_release( cellPosBuff.arena.mem );
+        ht_os_virtual_release( cellAttrBuff.arena.mem );
+        ht_os_virtual_release( cellMltBuff.arena.mem );
     };
 
     for( ;; )
     {
         u64 currJobIdx = g_AtomicJobsCounter.fetch_add( 1, std::memory_order_relaxed );
-        if( currJobIdx >= std::size( sectorsSlots ) ) break;
+        if( currJobIdx >= std::size( cellsSlots ) ) break;
 
-        sectorPosBuff.clear();
-        sectorAttrBuff.clear();
-        sectorMltBuff.clear();
+        cellPosBuff.clear();
+        cellAttrBuff.clear();
+        cellMltBuff.clear();
 
         scoped_arena<virtual_arena> memScopesJob[] = { outArena, tmpArena, g_ThreadArenas[ 2 ] };
 
-        const hpk_sector_slot& thisSector = sectorsSlots[ currJobIdx ];
+        const hpk_cell_slot& thisCell = cellsSlots[ currJobIdx ];
         // NOTE: we wanna do this first so we get a better quant gird for the morton sort later
-        i16x4   secKey          = std::bit_cast<i16x4>( thisSector.sectorKey );
-        float   secScale        = float( MIN_GRID_SECTOR_DIM_IN_METERS << secKey.z );
-        float2  secCenter       = ( ht::vec_cast<float2>( secKey.xy ) + 0.5f ) * secScale;
-        float3  secWorldCenter  = { secCenter.x, 0.0f, secCenter.y };
+        i16x4   cellKey         = std::bit_cast<i16x4>( thisCell.cellKey );
+        float   cellScale       = float( MIN_GRID_CELL_DIM_IN_METERS << cellKey.w );
+        float3  cellWorldCenter = ( ht::vec_cast<float3>( cellKey.xyz ) + 0.5f ) * cellScale;
 
-        for( const raw_node& raw : thisSector.nodes )
+        for( const raw_node& raw : thisCell.nodes )
         {
             scoped_arena<virtual_arena> memScopesSec[] = { outArena, tmpArena, g_ThreadArenas[ 2 ] };
 
@@ -315,25 +326,25 @@ static void HpkCreateSectorsStaticSurfacesParallelJob( std::span<const hpk_secto
 
             MeshoptNormalizeAndReindexMesh( rawMesh.pos, rawMesh.idx, rawMesh.norm, outArena );
 
-            trs_t toSector = { .t = raw.toWorld.t - secWorldCenter, .r = raw.toWorld.r, .s = raw.toWorld.s };
+            trs_t toCell = { .t = raw.toWorld.t - cellWorldCenter, .r = raw.toWorld.r, .s = raw.toWorld.s };
 
-            u32 globalVtxIdOffset = ( u32 ) std::size( sectorPosBuff );
-            std::span<pkd_fp32x3> currMeshPos = sectorPosBuff.append_range( rawMesh.pos );
+            u32 globalVtxIdOffset = ( u32 ) std::size( cellPosBuff );
+            std::span<pkd_fp32x3> currMeshPos = cellPosBuff.append_range( rawMesh.pos );
 
             for( pkd_fp32x3& pos : currMeshPos )
             {
-                pos = toSector.t + ht::vec_rot( float3( pos ) * toSector.s, toSector.r );
+                pos = pkd_fp32x3( toCell.t + ht::vec_rot( float3( pos ) * toCell.s, toCell.r ) );
             }
 
-            std::span<pkd_fp32x3> currMeshNorm = sectorAttrBuff.append_range( rawMesh.norm );
+            std::span<pkd_fp32x3> currMeshNorm = cellAttrBuff.append_range( rawMesh.norm );
             for( pkd_fp32x3& norm : currMeshNorm )
             {
-                norm = pkd_fp32x3( ht::normalize( ht::vec_rot( norm, toSector.r ) ) );
+                norm = pkd_fp32x3( ht::normalize( ht::vec_rot( norm, toCell.r ) ) );
             }
 
-            // NOTE: ideally we'd do the initial clusterization after the whole sector is assembled;
+            // NOTE: ideally we'd do the initial clusterization after the whole cell is assembled;
             // but my current machine is pretty low tier
-            std::span<hpk_mlt_desc> currMlts = sectorMltBuff.append_range( MeshoptClusterize( currMeshPos,
+            std::span<hpk_mlt_desc> currMlts = cellMltBuff.append_range( MeshoptClusterize<pkd_fp32x3>( currMeshPos,
                 rawMesh.idx, meshlet_config{}, tmpArena, outArena ) );
 
             for( hpk_mlt_desc& mlt : currMlts )
@@ -345,53 +356,53 @@ static void HpkCreateSectorsStaticSurfacesParallelJob( std::span<const hpk_secto
             }
         }
         // NOTE: bc we're tight on memory,
-        // we can safely release the raw_nodes of this sector after "expanding" the geometry
-        ht_os_virtual_release( thisSector.nodes.mem );
+        // we can safely release the raw_nodes of this cell after "expanding" the geometry
+        ht_os_virtual_release( thisCell.nodes.mem );
 
-        std::span<hpk_surf> sectorSurfaces = {};
+        std::span<hpk_surf> cellSurfaces = {};
         {
             scoped_arena<virtual_arena> memScopesMerge[] = { outArena, tmpArena };
 
             std::span mortonSortedMlts = HpkMortonSortPrims_PLOC<hpk_mlt_desc>(
-                sectorMltBuff, secScale, tmpArena, outArena );
+                cellMltBuff, cellScale, tmpArena, outArena );
 
-            auto LmdbSurfStopHeuristic = [ secScale ]( float3 mergedAabb ) -> bool
+            auto LmdbSurfStopHeuristic = [ cellScale ]( float3 mergedAabb ) -> bool
             {
                 constexpr float ALLOWANCE = 4.0f;
-                return ht::all( ( ALLOWANCE * mergedAabb ) > secScale );
+                return ht::all( ( ALLOWANCE * mergedAabb ) > cellScale );
             };
-            auto[ bvh2Nodes, numRoots ] = HpkBuildBvh2_PLOC<hpk_mlt_desc>(
-                mortonSortedMlts, outArena, LmdbSurfStopHeuristic );
+            auto[ bvh2Nodes, numRoots
+                ] = HpkBuildBvh2_PLOC<hpk_mlt_desc>( mortonSortedMlts, outArena, LmdbSurfStopHeuristic );
 
-            sectorMltBuff.clear();
-            sectorSurfaces = ArenaNewArray<hpk_surf>( g_ThreadArenas[ 2 ], numRoots );
+            cellMltBuff.clear();
+            cellSurfaces = ArenaNewArray<hpk_surf>( g_ThreadArenas[ 2 ], numRoots );
             for( u32 ri = 0; ri < numRoots; ++ri )
             {
                 inline_array<u32, 64> bvhStack = { ri };
 
-                u32 firstMltIdx = std::size( sectorMltBuff );
+                u32 firstMltIdx = std::size( cellMltBuff );
 
                 while( std::size( bvhStack ) )
                 {
                     hpk_ploc_bhv_node node = bvh2Nodes[ bvhStack.pop_back() ];
                     if( node.isLeaf )
                     {
-                        sectorMltBuff.push_back( mortonSortedMlts[ node.firstIdx ] );
+                        cellMltBuff.push_back( mortonSortedMlts[ node.firstIdx ] );
                         continue;
                     }
                     bvhStack.append_range( std::array{ node.firstIdx + 1u, node.firstIdx } );
                 }
 
-                sectorSurfaces[ ri ] = {
-                    .aabbMin = bvh2Nodes[ ri ].aabbMin,
-                    .aabbMax = bvh2Nodes[ ri ].aabbMax,
-                    .firstMlt = firstMltIdx,
-                    .mltCount = ( u32 ) ( std::size( sectorMltBuff ) - firstMltIdx )
+                cellSurfaces[ ri ] = {
+                    .aabbMin    = bvh2Nodes[ ri ].aabbMin,
+                    .aabbMax    = bvh2Nodes[ ri ].aabbMax,
+                    .firstMlt   = firstMltIdx,
+                    .mltCount   = ( u32 ) ( std::size( cellMltBuff ) - firstMltIdx )
                 };
             }
         }
-        /*
-        for( const hpk_surf& surf : sectorSurfaces )
+
+        for( const hpk_surf& surf : cellSurfaces )
         {
             // NOTE: temp assemble the surf
             auto memScopeSurf = scoped_arena{ tmpArena };
@@ -406,7 +417,7 @@ static void HpkCreateSectorsStaticSurfacesParallelJob( std::span<const hpk_secto
 
             // NOTE: quantize
         }
-        */
+
 
         //u64     meshBitInBkMask = 1ull << ( meshIdx & 63 );
         //u64     preAtomicOrVal  = SysAtomicOr64<sys_fence_t::REL>( &meshSeenBmp[ meshIdx >> 6 ],  meshBitInBkMask );
@@ -469,8 +480,8 @@ i32 main( i32 argc, char** argv  )
     }
 
     // NOTE: partition works in place
-    auto validSectors = std::span{ std::ranges::partition( g_pHpkCtx->concurrentSectorMap.slots,
-        []( u64 k ){ return ~0ull == k; }, &hpk_sector_slot::sectorKey ) };
+    auto validCells = std::span{ std::ranges::partition( g_pHpkCtx->concurrentCellMap.slots,
+        []( u64 k ){ return ~0ull == k; }, &hpk_cell_slot::cellKey ) };
 
     // NOTE: DON'T forget to reset the counter
     g_AtomicJobsCounter = 0;
@@ -481,12 +492,14 @@ i32 main( i32 argc, char** argv  )
         []( void* ) {}
     );
 
-    std::println( stdout, "Starting HpkProcessSectorsStaticParallelJob" );
+    std::println( stdout, "Starting HpkProcessCellsStaticParallelJob" );
     {
+        auto __itt_cellMergeAndSplit_section = itt_section{};
+
         std::vector<std::jthread> workers = {};
         for( u64 _ : std::views::iota( 0u, g_ThreadCount ) )
         {
-            workers.emplace_back( HpkCreateSectorsStaticSurfacesParallelJob, validSectors );
+            workers.emplace_back( HpkCreateCellsStaticSurfacesParallelJob, validCells );
         }
     }
 

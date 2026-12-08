@@ -63,10 +63,10 @@ struct pkd_vec3
 {
 	T x, y, z;
 
-	constexpr pkd_vec3() = default;
-	constexpr pkd_vec3( T x, T y, T z ) : x{ x }, y{ y }, z{ z } {}
-	constexpr pkd_vec3( V v ) : x{ v.x }, y{ v.y }, z{ v.z } {}
-	constexpr operator V() const { return { x, y, z }; }
+	                constexpr pkd_vec3() = default;
+	HT_FORCEINLINE  constexpr pkd_vec3( T x, T y, T z ) : x{ x }, y{ y }, z{ z } {}
+	HT_FORCEINLINE  constexpr pkd_vec3( V v ) : x{ v.x }, y{ v.y }, z{ v.z } {}
+	HT_FORCEINLINE  constexpr operator V() const { return { x, y, z }; }
 };
 
 using pkd_i32x3 = pkd_vec3<i32, i32x3>;
@@ -78,10 +78,10 @@ struct pkd_vec4
 {
 	T x, y, z, w;
 
-	constexpr pkd_vec4() = default;
-	constexpr pkd_vec4( T x, T y, T z, T w ) : x{ x }, y{ y }, z{ z }, w{ w } {}
-	constexpr pkd_vec4( V v ) : x{ v.x }, y{ v.y }, z{ v.z }, w{ v.w } {}
-	constexpr operator V() const { return { x, y, z, w }; }
+	                constexpr pkd_vec4() = default;
+	HT_FORCEINLINE  constexpr pkd_vec4( T x, T y, T z, T w ) : x{ x }, y{ y }, z{ z }, w{ w } {}
+	HT_FORCEINLINE  constexpr pkd_vec4( V v ) : x{ v.x }, y{ v.y }, z{ v.z }, w{ v.w } {}
+	HT_FORCEINLINE  constexpr operator V() const { return { x, y, z, w }; }
 };
 
 using pkd_fp32x4 = pkd_vec4<float, float4>;
@@ -152,7 +152,7 @@ namespace ht
 
 	// NOTE: C casts on clang vecs are actually BIT casts WTF ????
 	template<typename dst_vec_t>
-	constexpr dst_vec_t vec_cast( auto v ) { return __builtin_convertvector( v, dst_vec_t ); }
+	HT_FORCEINLINE constexpr dst_vec_t vec_cast( auto v ) { return __builtin_convertvector( v, dst_vec_t ); }
 
 	template<typename> struct mat_dims;
 	template<u32 R, u32 C> struct mat_dims<float __attribute__( ( matrix_type( R, C ) ) )>
@@ -255,6 +255,9 @@ concept UVEC_T = std::unsigned_integral<std::remove_cvref_t<decltype( T{}.y )>>;
 
 template<typename T>
 concept IVEC_T = std::signed_integral<std::remove_cvref_t<decltype( T{}.y )>>;
+
+template<typename T>
+concept FP32X3_T = std::same_as<T, float3> || std::same_as<T, pkd_fp32x3>;
 
 #else
 

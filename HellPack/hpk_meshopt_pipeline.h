@@ -194,8 +194,9 @@ inline hpk_meshlet2 MeshoptSimplifyMeshlet(
     };
 }
 
+template<FP32X3_T POS_T>
 inline std::span<hpk_mlt_desc> MeshoptClusterize(
-    std::span<const pkd_fp32x3>             pos,
+    std::span<const POS_T>             pos,
     std::span<const u32>	                indices,
     meshlet_config			                cfg,
     virtual_arena&                          tmpArena,
@@ -214,7 +215,7 @@ inline std::span<hpk_mlt_desc> MeshoptClusterize(
     auto        mltTris       = borrowed_array<u8>{ scratch, srcIdxCount };
 
     meshlets.resize( meshopt_buildMeshletsSpatial( &meshlets[ 0 ], &mltVtx[ 0 ], &mltTris[ 0 ], &indices[ 0 ],
-        srcIdxCount, &pos[ 0 ].x, std::size( pos ), sizeof( pos[ 0 ] ),
+        srcIdxCount, ( const float* ) &pos[ 0 ], std::size( pos ), sizeof( pos[ 0 ] ),
         cfg.maxVertices, cfg.minTriangles, cfg.maxTriangles, cfg.fillWeight ) );
 
     std::span<hpk_mlt_desc> mltDescs = ArenaNewArray<hpk_mlt_desc>( outArena, std::size( meshlets ) );
@@ -290,7 +291,7 @@ inline inline_array<hpk_meshlets_w_lod, MAX_LOD_LEVELS_COUNT> MeshoptMakeHpkMesh
 
         lodLevels.emplace_back( mltsOut, parentMeshError );
 
-        float viewErrAtLodMeters = LOD_CUTOFF_ANGLE_RATIO * MIN_GRID_SECTOR_DIM_IN_METERS * float( lodIdx + 1 );
+        float viewErrAtLodMeters = LOD_CUTOFF_ANGLE_RATIO * MIN_GRID_CELL_DIM_IN_METERS * float( lodIdx + 1 );
 
         const bool stopLodChain = ( viewErrAtLodMeters >= ( 2.0f * meshRadiusInMeters ) ) // NOTE: we need diameter !
             || ( std::size( mltsOut ) <= MIN_MLT_COUNT_FOR_LOD_STEP )

@@ -11,20 +11,20 @@
 
 #include <range_utils.h>
 
-constexpr u64   PLAYER_LOAD_RADIUS_IN_CELLS     = 2;
+constexpr u64   PLAYER_LOAD_RADIUS_IN_CELLS = 2;
 // NOTE:  x:   <-- 1 cell -- PLAYER RAD cells -- [ 1 cell ] -- PLAYER RAD cells -- 1 cell -- >
 // NOTE: we keep RAD + 1 cell for load/unload hystersis: <= R - load, > R + 1 - unload
-constexpr u64   SECTOR_CACHE_DIM_IN_CELLS       = 2 * ( PLAYER_LOAD_RADIUS_IN_CELLS + 1 ) + 1;
+constexpr u64   SECTOR_CACHE_DIM_IN_CELLS   = 2 * ( PLAYER_LOAD_RADIUS_IN_CELLS + 1 ) + 1;
 
-constexpr u64   MIN_GRID_SECTOR_DIM_IN_METERS   = 128;
+constexpr u64   MIN_GRID_CELL_DIM_IN_METERS = 128;
 
-constexpr u64   ZSTD_COMPRESSION_LEVEL          = 19;
+constexpr u64   ZSTD_COMPRESSION_LEVEL      = 19;
 /*
  *---------------------------------------------------------------------------------------
  *                                  HELL_PACK LAYOUT
  *---------------------------------------------------------------------------------------
  *  0th byte
- *  [ { All LOD0 }{ All LOD1 }{ All LOD2 }{ All LOD3 }...{ LOD_DESC }{ MESH_DESC }{ NODES }{ SECTOR_DESC } FOOTER ]
+ *  [ { All LOD0 }{ All LOD1 }{ All LOD2 }{ All LOD3 }...{ LOD_DESC }{ MESH_DESC }{ NODES }{ CELL_DESC } FOOTER ]
  *                                                                         A           |
  *  an LOD: [ gpu_meshlets ][ data/payload ]                               |____IDX____|
  */
@@ -36,8 +36,8 @@ HT_DEF_STRUCT_W_HASH( hpk_file_header,
     u64     fileFormatVersion;
     u64     contentVersion;
 
-    u64     firstSectorsOffsetInBytes;
-    u64     sectorsCount;
+    u64     firstCellOffsetInBytes;
+    u64     cellsCount;
 
     u64     firstNodeOffsetInBytes;
     u64     nodeCount;
@@ -60,7 +60,7 @@ HT_DEF_STRUCT_W_HASH( hpk_mesh_desc,
     std::array<hpk_lod_desc, 4> lods        ;//= 0;
 );
 
-HT_DEF_STRUCT_W_HASH( hpk_sector_desc,
+HT_DEF_STRUCT_W_HASH( hpk_cell_desc,
     u64     firstNodeIdx    ;//= 0;
     u64     nodeCount       ;//= 0;
     i16x4   hiSecID         ;//= {};
@@ -68,6 +68,6 @@ HT_DEF_STRUCT_W_HASH( hpk_sector_desc,
 );
 
 constexpr u64 HPK_FORMAT_VERSION    = hpk_file_header_LAYOUT_HASH;
-constexpr u64 HPK_CONTENT_VERSION   = hpk_lod_desc_LAYOUT_HASH ^ hpk_mesh_desc_LAYOUT_HASH ^ hpk_sector_desc_LAYOUT_HASH;
+constexpr u64 HPK_CONTENT_VERSION   = hpk_lod_desc_LAYOUT_HASH ^ hpk_mesh_desc_LAYOUT_HASH ^ hpk_cell_desc_LAYOUT_HASH;
 
 #endif // !HELLTECH_HELL_PACK_H

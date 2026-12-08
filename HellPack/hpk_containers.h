@@ -82,22 +82,22 @@ struct concurrent_virtual_array
 };
 
 
-constexpr u64 MAX_SECTOR_MAP_SLOTS = 1024;
-static_assert( IsPowOf2( MAX_SECTOR_MAP_SLOTS ) );
+constexpr u64 MAX_CELL_MAP_SLOTS = 1024;
+static_assert( IsPowOf2( MAX_CELL_MAP_SLOTS ) );
 
 // NOTE: we default construct at the minuscule cost of virtual space bc we don't want to handle the case
 // when multiple threads need to use a slot that is not initialized
-struct hpk_sector_slot
+struct hpk_cell_slot
 {
-    atomic_u64                          sectorKey   = ~0ull;
-    concurrent_virtual_array<raw_node>  nodes       = { 256 * MB };
+    atomic_u64                          cellKey = ~0ull;
+    concurrent_virtual_array<raw_node>  nodes   = { 256 * MB };
 };
 
 // NOTE: inspired by https://preshing.com/20130605/the-worlds-simplest-lock-free-hash-table/
-struct hpk_concurrent_sector_map
+struct hpk_concurrent_cell_map
 {
     // NOTE: these are single use; once claimed we can't reclaim which is enough for our purposes
-    std::array<hpk_sector_slot, MAX_SECTOR_MAP_SLOTS> slots = {};
+    std::array<hpk_cell_slot, MAX_CELL_MAP_SLOTS> slots = {};
 
     concurrent_virtual_array<raw_node> *const GetOrClaimSlot( const u64 key )
     {
@@ -105,18 +105,18 @@ struct hpk_concurrent_sector_map
         for( u64 slotsVisited = 0; slotsVisited < std::size( slots ); ++slotsVisited )
         {
             u64 slotIdx = ( hashed + slotsVisited ) & ( std::size( slots ) - 1 );
-            hpk_sector_slot& slot = slots[ slotIdx ];
+            hpk_cell_slot& slot = slots[ slotIdx ];
 
-            u64 prevKey = SysAtomicRead64<sys_fence_t::NONE>( &slot.sectorKey );
+            u64 prevKey = SysAtomicRead64<sys_fence_t::NONE>( &slot.cellKey );
             if( ~0ull == prevKey )
             {
-                prevKey = SysAtomicCas64<sys_fence_t::NONE>( &slot.sectorKey, key, ~0ull );
+                prevKey = SysAtomicCas64<sys_fence_t::NONE>( &slot.cellKey, key, ~0ull );
             }
 
             if( ( ~0ull == prevKey ) || ( key == prevKey ) ) return &slot.nodes;
         }
 
-        HT_ASSERT( 0 && "SectorMap is full" );
+        HT_ASSERT( 0 && "CellMap is full" );
         return nullptr;
     }
 };

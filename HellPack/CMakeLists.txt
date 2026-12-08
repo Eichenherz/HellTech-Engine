@@ -7,9 +7,11 @@
 # ( HT_CL_* ) is applied unconditionally, in every config.
 # ----------------------------------------------------------------------------
 # NOTE: zstd's own CMake is never used — its lib .c files are unity-included in 3rdPartyTU2.cpp.
+# NOTE: ittapi's own CMake is never used either — its static collector loader is compiled here as C.
 add_library(HellPack3rdParty STATIC
     3rdPartyTU.cpp
     3rdPartyTU2.cpp
+    "${CMAKE_SOURCE_DIR}/3rdParty/ittapi/src/ittnotify/ittnotify_static.c"
 )
 set_target_properties(HellPack3rdParty PROPERTIES
     COMPILE_OPTIONS ""
@@ -17,7 +19,7 @@ set_target_properties(HellPack3rdParty PROPERTIES
     MSVC_DEBUG_INFORMATION_FORMAT ""
 )
 target_link_libraries(HellPack3rdParty PRIVATE ThirdPartyIncludes)
-target_include_directories(HellPack3rdParty PRIVATE "${CMAKE_SOURCE_DIR}/HtLib")
+target_include_directories(HellPack3rdParty PRIVATE "${CMAKE_SOURCE_DIR}/HtLib" "${CMAKE_SOURCE_DIR}/3rdParty/ittapi/src/ittnotify")
 if(MSVC)
     # NOTE: Debug STL ABI must match the exe's TUs — see HT_CL_DEBUG_ABI_DEFS in the root.
     target_compile_definitions(HellPack3rdParty PRIVATE
