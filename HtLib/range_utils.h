@@ -148,6 +148,12 @@ namespace ht::ranges
         return std::inclusive_scan( beg, std::ranges::end( range ), beg, op, MOV( init ) );
     }
 
+    template<std::ranges::common_range R, typename T, typename BinOp, typename UnaryOp>
+    constexpr T transform_reduce( R&& range, T init, BinOp reduceOp, UnaryOp transformOp )
+    {
+        return std::transform_reduce(
+            std::ranges::begin( range ), std::ranges::end( range ), MOV( init ), reduceOp, transformOp );
+    }
 
 }
 

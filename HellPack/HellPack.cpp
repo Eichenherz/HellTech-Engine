@@ -59,7 +59,7 @@ static const u64 g_ThreadCount = 6;
 thread_local static std::array g_ThreadArenas = {
     virtual_arena{ 2 * GB },
     virtual_arena{ 2 * GB },
-    virtual_arena{ 2 * GB },
+    virtual_arena{ 3 * GB },
 };
 
 struct hpk_file_buffer
@@ -70,7 +70,7 @@ struct hpk_file_buffer
     hpk_file_buffer() = default;
     hpk_file_buffer( const sys_path& sysPath ) : hpk_file_buffer{ ( const char* ) sysPath } {}
     hpk_file_buffer( const char* filePath ) : hFile{ ht_os_create_file( filePath,
-        file_permission_t::READ | file_permission_t::WRITE, file_create_t::OVERWRITE, file_access_t::CONCURRENT ) } {}
+        file_permission_t::WRITE, file_create_t::OVERWRITE, file_access_t::CONCURRENT ) } {}
     hpk_file_buffer( std::string_view filePath ) : hpk_file_buffer{ &filePath[ 0 ] } {}
 
     u64 AppendBytesBlocking( std::span<const u8> rawBytes )
@@ -78,11 +78,6 @@ struct hpk_file_buffer
         u64 offsetInBytes = SysAtomicAdd64<sys_fence_t::REL>( &cursor, std::size( rawBytes ) );
         SysFileWriteConcurrentBlocking( hFile, offsetInBytes, rawBytes );
         return offsetInBytes;
-    }
-
-    std::span<u8> ReadSpan( u64 offsetInBytes, u64 szInBytes, std::span<u8> readBuff )
-    {
-        return SysFileReadConcurrentBlocking( hFile, offsetInBytes, szInBytes, readBuff );
     }
 
     void RewindTo( u64 newCursorPosInBytes ) { cursor = newCursorPosInBytes; }
@@ -99,6 +94,7 @@ struct hpk_ctx
     hpk_gltf_data           gltfData            = {};
     hpk_concurrent_cell_map concurrentCellMap   = {};
     std::span<atomic_u64>   atomicMeshSeenBmp   = {};
+    sys_path                tmpDirSysPath       = {};
 };
 
 static hpk_ctx* g_pHpkCtx = nullptr;
@@ -109,13 +105,13 @@ constexpr bool validatePosEncoding      = true;
 constexpr bool validateNormalEncoding   = true;
 
 // NOTE: these are contiguous
-struct hpk_quantized_lod
+struct hpk_quantized_mlts
 {
     std::span<gpu_meshlet>  meshlets;
     std::span<u8>			payload;
 };
 
-static hpk_quantized_lod HpkQuantizeLODLevel( std::span<const hpk_meshlet2> meshlets, virtual_arena& backingArena )
+static hpk_quantized_mlts HpkQuantizeMeshlets( std::span<const hpk_meshlet> meshlets, virtual_arena& backingArena )
 {
     constexpr u64 vtxPosBound   = MAX_VTX_PER_MLT * QUANT_POS_BIT_DEPTH_BOUND;
     constexpr u64 vtxNormBound  = MAX_VTX_PER_MLT;
@@ -127,7 +123,7 @@ static hpk_quantized_lod HpkQuantizeLODLevel( std::span<const hpk_meshlet2> mesh
     auto gpuMlts    = borrowed_array{ ArenaNewArray<gpu_meshlet>( backingArena, mltCount ) };
     auto gpuPayload = borrowed_array{ ArenaNewArray<u8>( backingArena, payloadBound * mltCount ) };
 
-	for( const hpk_meshlet2& m : meshlets )
+	for( const hpk_meshlet& m : meshlets )
 	{
 		auto[ aabbMin, aabbMax ] = ComputeAabb( m.pos );
         // NOTE: skip meshlets that collapse to a point
@@ -273,15 +269,24 @@ static void HpkBinNodesParallelJob( const CONTIGUOUS_RANGE_T auto& subtrees )
     }
 }
 
+struct hpk_sortable_mlt
+{
+    float3          aabbMin = {};
+    float3          aabbMax = {};
+    hpk_mlt_header  mltHdr  = {};
+};
+
 static void HpkCreateCellsStaticSurfacesParallelJob( std::span<const hpk_cell_slot> cellsSlots )
 {
-    virtual_arena& outArena = g_ThreadArenas[ 0 ];
-    virtual_arena& tmpArena = g_ThreadArenas[ 1 ];
+    virtual_arena& outArena     = g_ThreadArenas[ 0 ];
+    virtual_arena& tmpArena     = g_ThreadArenas[ 1 ];
+    virtual_arena& meshoptArena = g_ThreadArenas[ 2 ];
 
     // NOTE: keep as `pkd_fp32x3` bc of limited mem
     auto cellPosBuff    = virtual_array<pkd_fp32x3>{{ 256 * MB }};
     auto cellAttrBuff   = virtual_array<pkd_fp32x3>{{ 256 * MB }};
-    auto cellMltBuff    = virtual_array<hpk_mlt_desc>{{ 512 * MB }};
+    auto cellMltHdrs    = virtual_array<hpk_mlt_header>{{ 2 * MB }};
+    auto cellMltPool    = virtual_array<u8>{{ 128 * MB }};
 
     defer {
         // NOTE: to save more mem
@@ -292,7 +297,7 @@ static void HpkCreateCellsStaticSurfacesParallelJob( std::span<const hpk_cell_sl
 
         ht_os_virtual_release( cellPosBuff.arena.mem );
         ht_os_virtual_release( cellAttrBuff.arena.mem );
-        ht_os_virtual_release( cellMltBuff.arena.mem );
+        ht_os_virtual_release( cellMltHdrs.arena.mem );
     };
 
     for( ;; )
@@ -302,9 +307,9 @@ static void HpkCreateCellsStaticSurfacesParallelJob( std::span<const hpk_cell_sl
 
         cellPosBuff.clear();
         cellAttrBuff.clear();
-        cellMltBuff.clear();
+        cellMltHdrs.clear();
 
-        scoped_arena<virtual_arena> memScopesJob[] = { outArena, tmpArena, g_ThreadArenas[ 2 ] };
+        scoped_arena<virtual_arena> memScopesJob[] = { outArena, tmpArena, meshoptArena };
 
         const hpk_cell_slot& thisCell = cellsSlots[ currJobIdx ];
         // NOTE: we wanna do this first so we get a better quant gird for the morton sort later
@@ -314,7 +319,7 @@ static void HpkCreateCellsStaticSurfacesParallelJob( std::span<const hpk_cell_sl
 
         for( const raw_node& raw : thisCell.nodes )
         {
-            scoped_arena<virtual_arena> memScopesSec[] = { outArena, tmpArena, g_ThreadArenas[ 2 ] };
+            scoped_arena<virtual_arena> memScopesSec[] = { outArena, tmpArena, meshoptArena };
 
             // TODO: make this explicit
             u32x2 meshPrinIdx = std::bit_cast<u32x2>( raw.meshHash );
@@ -343,51 +348,52 @@ static void HpkCreateCellsStaticSurfacesParallelJob( std::span<const hpk_cell_sl
             }
 
             // NOTE: ideally we'd do the initial clusterization after the whole cell is assembled;
-            // but my current machine is pretty low tier
-            std::span<hpk_mlt_desc> currMlts = cellMltBuff.append_range( MeshoptClusterize<pkd_fp32x3>( currMeshPos,
-                rawMesh.idx, meshlet_config{}, tmpArena, outArena ) );
+            // but my current machine is pretty low tier; that is why we compress the meshlets too
+            MeshoptClusterizeCompressed<pkd_fp32x3>( currMeshPos, rawMesh.idx, meshlet_config{}, globalVtxIdOffset,
+                tmpArena, cellMltHdrs, cellMltPool );
 
-            for( hpk_mlt_desc& mlt : currMlts )
-            {
-                for( u32& localVtxId : mlt.vtxIds )
-                {
-                    localVtxId += globalVtxIdOffset;
-                }
-            }
         }
-        // NOTE: bc we're tight on memory,
-        // we can safely release the raw_nodes of this cell after "expanding" the geometry
+        // NOTE: bc we're tight on memory, we can safely release
+        // the raw_nodes of this cell after "expanding" the geometry
         ht_os_virtual_release( thisCell.nodes.mem );
 
         std::span<hpk_surf> cellSurfaces = {};
         {
             scoped_arena<virtual_arena> memScopesMerge[] = { outArena, tmpArena };
 
-            std::span mortonSortedMlts = HpkMortonSortPrims_PLOC<hpk_mlt_desc>(
-                cellMltBuff, cellScale, tmpArena, outArena );
+            std::span mltsToSort = ArenaNewArray<hpk_sortable_mlt>( tmpArena, std::size( cellMltHdrs ) );
+            for( auto[ mltHdr, sortableMlt ] : std::views::zip( cellMltHdrs, mltsToSort ) )
+            {
+                auto[ vtxIds, _ ] = MeshoptDecodeMeshlet( cellMltPool, mltHdr );
+                auto[ aabbMin, aabbMax ] = ComputeAabb( ht::permuted_view( cellPosBuff, vtxIds ) );
+
+                sortableMlt = { .aabbMin = aabbMin, .aabbMax = aabbMax, .mltHdr = mltHdr };
+            }
+
+            // TODO: maybe we wanna shuffle less data around
+            std::span mortonSortedMlts = HpkMortonSortPrims_PLOC( mltsToSort, cellScale, tmpArena, outArena );
 
             auto LmdbSurfStopHeuristic = [ cellScale ]( float3 mergedAabb ) -> bool
             {
-                constexpr float ALLOWANCE = 4.0f;
-                return ht::all( ( ALLOWANCE * mergedAabb ) > cellScale );
+                return ht::all( ( 4.0f * mergedAabb ) > cellScale );
             };
-            auto[ bvh2Nodes, numRoots
-                ] = HpkBuildBvh2_PLOC<hpk_mlt_desc>( mortonSortedMlts, outArena, LmdbSurfStopHeuristic );
+            auto[ bvh2Nodes, numRoots ] = HpkBuildBvh2_PLOC( mortonSortedMlts,
+                outArena, LmdbSurfStopHeuristic );
 
-            cellMltBuff.clear();
+            cellMltHdrs.clear();
             cellSurfaces = ArenaNewArray<hpk_surf>( g_ThreadArenas[ 2 ], numRoots );
             for( u32 ri = 0; ri < numRoots; ++ri )
             {
                 inline_array<u32, 64> bvhStack = { ri };
 
-                u32 firstMltIdx = std::size( cellMltBuff );
+                u32 firstMltIdx = std::size( cellMltHdrs );
 
                 while( std::size( bvhStack ) )
                 {
                     hpk_ploc_bhv_node node = bvh2Nodes[ bvhStack.pop_back() ];
                     if( node.isLeaf )
                     {
-                        cellMltBuff.push_back( mortonSortedMlts[ node.firstIdx ] );
+                        cellMltHdrs.push_back( mortonSortedMlts[ node.firstIdx ].mltHdr );
                         continue;
                     }
                     bvhStack.append_range( std::array{ node.firstIdx + 1u, node.firstIdx } );
@@ -397,26 +403,92 @@ static void HpkCreateCellsStaticSurfacesParallelJob( std::span<const hpk_cell_sl
                     .aabbMin    = bvh2Nodes[ ri ].aabbMin,
                     .aabbMax    = bvh2Nodes[ ri ].aabbMax,
                     .firstMlt   = firstMltIdx,
-                    .mltCount   = ( u32 ) ( std::size( cellMltBuff ) - firstMltIdx )
+                    .mltCount   = ( u32 ) ( std::size( cellMltHdrs ) - firstMltIdx )
                 };
             }
         }
 
+        // NOTE: this is surface `major` currently
+        auto cellFileBuff = hpk_file_buffer{ sys_path{ "{}\\hpk_cell_{}_{}_{}_{}.in",
+            g_pHpkCtx->tmpDirSysPath, ( i16 ) cellKey.x, ( i16 ) cellKey.y, ( i16 ) cellKey.z, ( i16 ) cellKey.w } };
+        // NOTE: be we're welding meshlets from diff meshes ( due to lack of RAM ) we might get seams
         for( const hpk_surf& surf : cellSurfaces )
         {
-            // NOTE: temp assemble the surf
-            auto memScopeSurf = scoped_arena{ tmpArena };
+            scoped_arena<virtual_arena> memScopesSurf[] = { outArena, tmpArena, meshoptArena };
 
+            // NOTE: we need a surf idx buff bc of the LOD chain
+            std::span   srcMltSpan  = std::span{ cellMltHdrs }.subspan( surf.firstMlt, surf.mltCount );
+            u64         idxMaxCap   = 3 * MAX_TRIS_PER_MLT * std::size( srcMltSpan );
+            auto        srcIdxBuff  = borrowed_array{ ArenaNewArray<u32>( tmpArena, idxMaxCap ) };
+            for( const auto& mltHdr : srcMltSpan )
+            {
+                srcIdxBuff.append_range( MeshoptDecodeIdxBuff( cellMltPool, mltHdr ) );
+            }
 
+            float surfDiameter = ht::length( surf.aabbMax - surf.aabbMin );
+
+            float parentLODError = 0.0f;
+            for( u64 lodIdx = 0; lodIdx < MAX_LOD_LEVELS_COUNT; ++lodIdx )
+            {
+                scoped_arena<virtual_arena> memScopesLOD[] = { outArena, tmpArena, meshoptArena };
+
+                HT_ASSERT( std::size( srcMltSpan ) < MAX_MESHLETS_PER_MESH );
+                std::span hpkMlts = ArenaNewArray<hpk_meshlet>( tmpArena, std::size( srcMltSpan ) );
+                for( auto[ mltHdr, hpkMlt ] : std::views::zip( srcMltSpan, hpkMlts ) )
+                {
+                    auto[ vtxIds, mltTris
+                        ] = MeshoptDecodeMeshlet( cellMltPool, mltHdr );
+                    hpkMlt = MeshoptSimplifyMeshlet( cellPosBuff, cellAttrBuff, vtxIds, mltTris, parentLODError );
+                }
+                hpk_quantized_mlts quantLODMlts = HpkQuantizeMeshlets( hpkMlts, tmpArena );
+
+                cellFileBuff.AppendBytesBlocking( AsBytes( quantLODMlts.meshlets ) );
+                cellFileBuff.AppendBytesBlocking( AsBytes( quantLODMlts.payload ) );
+
+                float viewErrAtLodMeters = LOD_CUTOFF_ANGLE_RATIO * MIN_GRID_CELL_DIM_IN_METERS * float( lodIdx + 1 );
+
+                const bool stopLodChain = ( viewErrAtLodMeters >= surfDiameter )
+                    || ( std::size( srcMltSpan ) <= MIN_MLT_COUNT_FOR_LOD_STEP )
+                    || ( ( MAX_LOD_LEVELS_COUNT - 1 ) == lodIdx );
+
+                if( stopLodChain ) break;
+
+                auto[ lodIdxBuff, lodErr ] = MeshoptSimplifyMeshSparse( cellPosBuff,
+                    cellAttrBuff, srcIdxBuff, LOD_MESH_LEVEL_RATIO, tmpArena );
+
+                // TODO: we might want to use a diff simplification procedure
+                if( float( std::size( lodIdxBuff ) ) / float( std::size( srcIdxBuff ) ) >= MAX_LOD_STEP_IDX_RATIO
+                    || 0 == std::size( lodIdxBuff ) ) break;
+
+                std::span<hpk_mlt_desc> lodMlts = MeshoptClusterizeCompressed<pkd_fp32x3>( cellPosBuff, lodIdxBuff,
+                    meshlet_config{}, tmpArena, outArena );
+
+                // NOTE: copy data to save mem
+                std::ranges::copy( lodIdxBuff, &srcIdxBuff[ 0 ] );
+                srcIdxBuff.resize( std::size( lodIdxBuff ) );
+
+                parentLODError += lodErr;
+
+                std::ranges::copy( lodMlts, &srcMltSpan[ 0 ] );
+                srcMltSpan = srcMltSpan.subspan( 0, std::size( lodMlts ) );
+            }
 
             // NOTE: bring the meshlets to surf space
-            float3 surfCenter = ( ( float3 ) surf.aabbMax + ( float3 ) surf.aabbMin ) * 0.5f;
-            for( float3& v : vtxBuff ) { v -= surfCenter; }
-
-            // NOTE: build lod chain
-
-            // NOTE: quantize
+            //float3 surfCenter = ( ( float3 ) surf.aabbMax + ( float3 ) surf.aabbMin ) * 0.5f;
+            //for( float3& v : vtxBuff ) { v -= surfCenter; }
         }
+
+        cellPosBuff.clear();
+        cellPosBuff.arena.RewindBy( cellPosBuff.arena.Mark() );
+        cellPosBuff.mem = {};
+
+        cellAttrBuff.clear();
+        cellAttrBuff.arena.RewindBy( cellAttrBuff.arena.Mark() );
+        cellAttrBuff.mem = {};
+
+        cellMltHdrs.clear();
+        cellMltHdrs.arena.RewindBy( cellMltHdrs.arena.Mark() );
+        cellMltHdrs.mem = {};
 
 
         //u64     meshBitInBkMask = 1ull << ( meshIdx & 63 );
@@ -467,7 +539,10 @@ i32 main( i32 argc, char** argv  )
     g_pHpkCtx = new hpk_ctx{
         .gltfData           = MOV( gltfData ),
         .atomicMeshSeenBmp  = meshSeenBitset,
+        .tmpDirSysPath      = sys_path{ "{}\\tmpDir", SysPathParentDir( srcFile ) }
     };
+
+    std::filesystem::create_directories( ( const char* ) g_pHpkCtx->tmpDirSysPath );
 
     std::println( stdout, "Starting HpkBinNodesParallelJob" );
     {

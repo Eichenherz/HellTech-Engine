@@ -115,7 +115,7 @@ MeshoptGenerateVtxUVLocksFromSimplification(
     {
         u32 r = remap[ i ];
 
-        if( r != i && ( ( texCoords[ r ].x != texCoords[ i ].x ) || ( texCoords[ r ].y != texCoords[ i ].y ) ) )
+        if( ( r != i ) && ( ( texCoords[ r ].x != texCoords[ i ].x ) || ( texCoords[ r ].y != texCoords[ i ].y ) ) )
         {
             locks[ i ] |= meshopt_SimplifyVertex_Protect;
         }
@@ -128,12 +128,12 @@ struct meshlet_config
 {
     float	fillWeight		= 0.5f;
     u16		maxVertices		= MAX_VTX_PER_MLT;
-    u16		minTriangles	= MAX_TRIS_PER_MLT / 4;
+    u16		minTriangles	= 96;//MAX_TRIS_PER_MLT / 2;
     u16		maxTriangles	= MAX_TRIS_PER_MLT;
 };
 
 template<TRIVIAL_T T>
-mlt_attr_vector<T> GetMeshletLocalAttrStream(
+mlt_vtx_array<T> GetMeshletLocalAttrStream(
 	std::span<const T>		meshAttrStream,
 	std::span<const u32>	mltVtx,
 	u64						mltVtxOffset,
@@ -148,29 +148,22 @@ constexpr float HPK_MESHOPT_ATTR_WEIGHTS[]  = {
     HPK_MESHOPT_NORMAL_WEIGHT, HPK_MESHOPT_NORMAL_WEIGHT, HPK_MESHOPT_NORMAL_WEIGHT
 };
 
-inline hpk_meshlet2 MeshoptSimplifyMeshlet(
-    const meshopt_Meshlet&      mlt,
-    std::span<u32>              mltVtx,
-    std::span<u8>               mltTris,
+inline hpk_meshlet MeshoptSimplifyMeshlet(
     std::span<const pkd_fp32x3> pos,
     std::span<const pkd_fp32x3> norm,
+    std::span<const u32>        mltVtx,
+    std::span<const u8>         mltTris,
     float                       parentMeshLodErr
 ) {
     constexpr u32 mltLodOpts = meshopt_SimplifyLockBorder | meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPermissive;
 
-    HT_ASSERT( ( mlt.vertex_count <= u32( MAX_VTX_PER_MLT ) )
-        && ( mlt.triangle_count <= u32( MAX_TRIS_PER_MLT ) ) );
+    mlt_vtx_array<pkd_fp32x3>   localPos	= GetMeshletLocalAttrStream( pos, mltVtx, 0, std::size( mltVtx ) );
+    mlt_vtx_array<pkd_fp32x3>	localNorm   = GetMeshletLocalAttrStream( norm, mltVtx, 0, std::size( mltVtx ) );
+    mlt_idx_array<u8>			localIdx	= mltTris;
 
-    meshopt_optimizeMeshlet( &mltVtx[ mlt.vertex_offset ], &mltTris[ mlt.triangle_offset ], mlt.triangle_count, mlt.vertex_count );
-
-    mlt_attr_vector<pkd_fp32x3>	localPos	= GetMeshletLocalAttrStream( pos, mltVtx, mlt.vertex_offset, mlt.vertex_count );
-    mlt_attr_vector<pkd_fp32x3>	localNorm   = GetMeshletLocalAttrStream( norm, mltVtx, mlt.vertex_offset, mlt.vertex_count );
-    //mlt_attr_vector<float2>	localUVs		= GetMeshletLocalAttrStream( uvs, mltVtx, m.vertex_offset, m.vertex_count );
-    mlt_idx_vector<u8>			localIdx	= std::span{ &mltTris[ mlt.triangle_offset ], mlt.triangle_count * 3 };
-
-    mlt_idx_vector<u32>         mltTmpLod   = { ht_fill, MAX_TRIS_PER_MLT * 3, 0 };
-    // NOTE: bc we can't have simplify on u8
-    mlt_idx_vector<u32>         mltTmpIdx32 = { std::from_range, localIdx | std::views::transform( HtCastTo<u32> ) };
+    mlt_idx_array<u32>          mltTmpLod   = { ht_fill, MAX_TRIS_PER_MLT * 3, 0 };
+    // NOTE: bc we can't have `simplify` run on u8
+    mlt_idx_array<u32>          mltTmpIdx32 = { std::from_range, localIdx | std::views::transform( HtCastTo<u32> ) };
     float                       lodError    = 0.0f;
 
     // NOTE: for mesh-shaders it might be worth it to reorder LOD1's vertices/ triangles to come first in the buffer
@@ -184,69 +177,123 @@ inline hpk_meshlet2 MeshoptSimplifyMeshlet(
     return {
         .pos		= MOV( localPos ),
         .norm		= MOV( localNorm ),
-        //.tan		= GetMeshletLocalAttrStream( tan, mltVtx, m.vertex_offset, m.vertex_count ),
-        //.uvs		= MOV( localUVs ),
         .indices	= MOV( localIdx ),
         // NOTE: the "do we have an LOD level here" is decided through FLT_MAX == lodError
         .idxLod		= { std::from_range, mltTmpLod | std::views::transform( HtCastTo<u8> ) },
-        .lodError	= ( std::size( mltTmpLod ) < std::size( localIdx ) ) ? parentMeshLodErr + lodError : FLT_MAX,
-        .vtxCount	= ( u16 ) mlt.vertex_count
+        .lodError	= ( std::size( mltTmpLod ) < std::size( localIdx ) ) ? parentMeshLodErr + lodError : FLT_MAX
     };
 }
 
+struct hpk_mlt_header
+{
+    u64 poolOffset  : 32    = 0;
+    u64 encodedSz   : 16    = 0;
+    u64 vtxCount    : 8     = 0;
+    u64 triCount    : 8     = 0;
+};
+
+inline hpk_mlt MeshoptDecodeMeshlet( std::span<const u8> mltEncPayload, hpk_mlt_header mltHdr )
+{
+    u32 mltVtx[ MAX_VTX_PER_MLT ]       = {};
+    u8  mltTris[ MAX_TRIS_PER_MLT * 3 ] = {};
+    HT_ASSERT( !meshopt_decodeMeshlet( mltVtx, mltHdr.vtxCount, sizeof( mltVtx[ 0 ] ),
+        mltTris, mltHdr.triCount, 3, &mltEncPayload[ mltHdr.poolOffset ],
+        mltHdr.encodedSz ) );
+
+    return {
+        .vtxIds     = std::span( mltVtx, mltHdr.vtxCount ),
+        .mltTris    = std::span( mltTris, mltHdr.triCount * 3 )
+    };
+}
+
+HT_FORCEINLINE mlt_idx_array<u32> MeshoptDecodeIdxBuff( std::span<const u8> mltEncPayload, hpk_mlt_header mltHdr )
+{
+    hpk_mlt mlt = MeshoptDecodeMeshlet( mltEncPayload, mltHdr );
+    return { std::from_range, ht::permuted_view( mlt.vtxIds, mlt.mltTris ) };
+}
+
 template<FP32X3_T POS_T>
-inline std::span<hpk_mlt_desc> MeshoptClusterize(
-    std::span<const POS_T>             pos,
-    std::span<const u32>	                indices,
-    meshlet_config			                cfg,
-    virtual_arena&                          tmpArena,
-    virtual_arena&                          outArena
+inline void MeshoptClusterizeCompressed(
+    std::span<const POS_T>          pos,
+    std::span<const u32>            indices,
+    meshlet_config                  cfg,
+    u32                             globalVtxIdOffset,
+    virtual_arena&                  tmpArena,
+    virtual_array<hpk_mlt_header>&  hpkMltHdrs,
+    virtual_array<u8>&              hpkMltPool
 ) {
-    HT_ASSERT( &outArena != &tmpArena );
-    // TODO: don't check against hardcoded
     HT_ASSERT( ( cfg.maxVertices <= MAX_VTX_PER_MLT ) && ( cfg.maxTriangles <= MAX_TRIS_PER_MLT ) );
 
-    scoped_arena scratch = { tmpArena };
+    auto    scopedArena     = scoped_arena{ tmpArena };
 
-    const u64   srcIdxCount   = std::size( indices );
-    const u64   maxMltCount   = meshopt_buildMeshletsBound( srcIdxCount, cfg.maxVertices, cfg.minTriangles );
-    auto        meshlets      = borrowed_array<meshopt_Meshlet>{ scratch, maxMltCount };
-    auto        mltVtx        = borrowed_array<u32>{ scratch, srcIdxCount };
-    auto        mltTris       = borrowed_array<u8>{ scratch, srcIdxCount };
+    u64     srcIdxCount     = std::size( indices );
+    u64     maxMltCount     = meshopt_buildMeshletsBound( srcIdxCount, cfg.maxVertices, cfg.minTriangles );
+    auto    meshlets        = borrowed_array<meshopt_Meshlet>{ scopedArena, maxMltCount };
+    auto    mltVtx          = borrowed_array<u32>{ scopedArena, srcIdxCount };
+    auto    mltTris         = borrowed_array<u8>{ scopedArena, srcIdxCount };
 
     meshlets.resize( meshopt_buildMeshletsSpatial( &meshlets[ 0 ], &mltVtx[ 0 ], &mltTris[ 0 ], &indices[ 0 ],
         srcIdxCount, ( const float* ) &pos[ 0 ], std::size( pos ), sizeof( pos[ 0 ] ),
         cfg.maxVertices, cfg.minTriangles, cfg.maxTriangles, cfg.fillWeight ) );
 
-    std::span<hpk_mlt_desc> mltDescs = ArenaNewArray<hpk_mlt_desc>( outArena, std::size( meshlets ) );
+    for( u32& vtxId : mltVtx ) { vtxId += globalVtxIdOffset; }
 
-    for( auto[ meshoptMlt, mltDesc ] : std::views::zip( meshlets, mltDescs ) )
+    u8 scratchPad[ 2 * KB ] = {};
+    HT_ASSERT( meshopt_encodeMeshletBound( cfg.maxVertices, cfg.maxTriangles ) <= std::size( scratchPad ) );
+    for( const meshopt_Meshlet& meshoptMlt : meshlets )
     {
-        meshopt_optimizeMeshlet( &mltVtx[ meshoptMlt.vertex_offset ], &mltTris[ meshoptMlt.triangle_offset ],
-            meshoptMlt.triangle_count, meshoptMlt.vertex_count );
+        u32* pMltVtx    = &mltVtx[ meshoptMlt.vertex_offset ];
+        u8*  pMltTris   = &mltTris[ meshoptMlt.triangle_offset ];
+        meshopt_optimizeMeshlet( pMltVtx, pMltTris, meshoptMlt.triangle_count, meshoptMlt.vertex_count );
 
-        auto mltVtxIds = std::span<u32>{ &mltVtx[ meshoptMlt.vertex_offset ], meshoptMlt.vertex_count };
-        auto mltTriOut = std::span<u8>{ &mltTris[ meshoptMlt.triangle_offset ], meshoptMlt.triangle_count * 3 };
+        u64 encodedSz   = meshopt_encodeMeshlet( &scratchPad[ 0 ], std::size( scratchPad ),
+            pMltVtx, meshoptMlt.vertex_count, pMltTris, meshoptMlt.triangle_count );
+        HT_ASSERT( encodedSz );
+        std::span data  = hpkMltPool.append_range( std::span{ scratchPad }.subspan( 0, encodedSz ) );
 
-        HT_ASSERT( ( std::size( mltVtxIds ) <= MAX_VTX_PER_MLT ) && ( std::size( mltTriOut ) <= MAX_TRIS_PER_MLT * 3 ) );
-
-        auto[ aabbMin, aabbMax
-            ] = ComputeAabb( ht::permuted_view( pos, mltVtxIds ) );
-
-        mltDesc = {
-            .vtxIds     = mltVtxIds,
-            .mltTris    = mltTriOut,
-            .aabbMin    = aabbMin,
-            .aabbMax    = aabbMax
-        };
+        hpkMltHdrs.push_back( {
+            .poolOffset = ( u64 ) ( &data[ 0 ] - &hpkMltPool[ 0 ] ),
+            .encodedSz  = encodedSz,
+            .vtxCount   = meshoptMlt.vertex_count,
+            .triCount   = meshoptMlt.triangle_count
+        } );
     }
-
-    return mltDescs;
 }
 
 constexpr u64   MIN_MLT_COUNT_FOR_LOD_STEP  = 4;
 constexpr float MAX_LOD_STEP_IDX_RATIO      = 0.85f;
 constexpr float LOD_CUTOFF_ANGLE_RATIO      = ht::to_rads( 4.0f / 60.0f ); // NOTE: 1 / 60 is the actual human acuity
+
+struct hpk_meshop_simplification
+{
+    std::span<u32>  idxBuff = {};
+    float           error   = 0.0f;
+};
+
+inline hpk_meshop_simplification MeshoptSimplifyMeshSparse(
+    std::span<const pkd_fp32x3> pos,
+    std::span<const pkd_fp32x3> normals,
+    std::span<const u32>        srcIdxBuff,
+    float                       simplificationRatio,
+    virtual_arena&              vrtArena
+) {
+    constexpr u32 meshLodOpts = meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPermissive
+                                        | meshopt_SimplifyPrune | meshopt_SimplifyLockBorder | meshopt_SimplifySparse;
+
+    u64         targetIdxCount  = u64( simplificationRatio * ( float ) std::size( srcIdxBuff ) );
+    std::span   lod             = ArenaNewArray<u32>( vrtArena, std::size( srcIdxBuff ) );
+    float       lodError        = 0.0f;
+
+    lod = lod.subspan( 0, meshopt_simplifyWithAttributes( &lod[ 0 ], &srcIdxBuff[ 0 ],
+        std::size( srcIdxBuff ), &pos[ 0 ].x, std::size( pos ),
+        sizeof( pos[ 0 ] ), &normals[ 0 ].x,
+        sizeof( normals[ 0 ] ), HPK_MESHOPT_ATTR_WEIGHTS,
+        std::size( HPK_MESHOPT_ATTR_WEIGHTS ), nullptr, //&locks[ 0 ],
+        targetIdxCount, FLT_MAX, meshLodOpts, &lodError ) );
+
+    return { .idxBuff = lod, .error = lodError };
+}
+
 // TODO: if we get meshlet weirdness we'd prolly need to protect some attrs during simplification
 inline inline_array<hpk_meshlets_w_lod, MAX_LOD_LEVELS_COUNT> MeshoptMakeHpkMeshletsWithLodChain(
 	std::span<const pkd_fp32x3> pos,
@@ -283,10 +330,15 @@ inline inline_array<hpk_meshlets_w_lod, MAX_LOD_LEVELS_COUNT> MeshoptMakeHpkMesh
 
         HT_ASSERT( std::size( meshlets ) < MAX_MESHLETS_PER_MESH );
 
-        std::span mltsOut = ArenaNewArray<hpk_meshlet2>( outArena, std::size( meshlets ) );
+        std::span mltsOut = ArenaNewArray<hpk_meshlet>( outArena, std::size( meshlets ) );
         for( auto[ meshopMlt, outMlt ] : std::views::zip( meshlets, mltsOut ) )
         {
-           outMlt = MeshoptSimplifyMeshlet( meshopMlt, mltVtx, mltTris, pos, normals, parentMeshError );
+            meshopt_optimizeMeshlet( &mltVtx[ meshopMlt.vertex_offset ], &mltTris[ meshopMlt.triangle_offset ],
+                meshopMlt.triangle_count, meshopMlt.vertex_count );
+           outMlt = MeshoptSimplifyMeshlet( pos, normals,
+               std::span<const u32>{ &mltVtx[ meshopMlt.vertex_offset ], meshopMlt.vertex_count },
+               std::span<const u8>{ &mltTris[ meshopMlt.triangle_offset ], meshopMlt.triangle_count * 3 },
+               parentMeshError );
         }
 
         lodLevels.emplace_back( mltsOut, parentMeshError );
@@ -303,7 +355,7 @@ inline inline_array<hpk_meshlets_w_lod, MAX_LOD_LEVELS_COUNT> MeshoptMakeHpkMesh
 
         auto lod = borrowed_array<u32>{ scratch, srcIdxCount };
         float lodError = 0.0f;
-        lod.resize( meshopt_simplifyWithAttributes( &lod[ 0 ], std::data( srcIdxBuff ),
+        lod.resize( meshopt_simplifyWithAttributes( &lod[ 0 ], &srcIdxBuff[ 0 ],
             srcIdxCount, &pos[ 0 ].x, std::size( pos ),
             sizeof( pos[ 0 ] ), &normals[ 0 ].x,
             sizeof( normals[ 0 ] ), HPK_MESHOPT_ATTR_WEIGHTS,

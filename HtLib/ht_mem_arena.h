@@ -190,7 +190,8 @@ struct virtual_arena : linear_arena
     u64     RewindBy( u64 bytes )
     {
         HT_ASSERT( bytes <= offsetInBytes );
-        u64 keepOffset = FwdAlignPot( std::max( offsetInBytes - bytes, 512 * MB ), COMMIT_SZ_IN_BYTES );
+        u64 maxSzBytes = std::max( offsetInBytes - bytes, COMMIT_SZ_IN_BYTES );
+        u64 keepOffset = FwdAlignPot( maxSzBytes, COMMIT_SZ_IN_BYTES );
         if( keepOffset < commitedCursor )
         {
             ht_os_virtual_decommit( mem + keepOffset, commitedCursor - keepOffset );

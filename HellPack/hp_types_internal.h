@@ -103,12 +103,6 @@ struct raw_node
 	u64			    meshHash    = 0;
 };
 
-struct aabb_fp32x2
-{
-    float3 min;
-    float3 max;
-};
-
 template<TRIVIAL_T T>
 struct ankerl_hash_as_bytes
 {
@@ -133,17 +127,15 @@ constexpr bool operator==( const raw_node& a, const raw_node& b )
 template<> struct ankerl::unordered_dense::hash<raw_node> : ankerl_hash_as_bytes<raw_node> {};
 
 template<TRIVIAL_T T>
-using mlt_attr_vector = inline_array<T, MAX_VTX_PER_MLT>;
+using mlt_vtx_array = inline_array<T, MAX_VTX_PER_MLT>;
 
 template<TRIVIAL_T T>
-using mlt_idx_vector = inline_array<T, MAX_TRIS_PER_MLT * 3>;
+using mlt_idx_array = inline_array<T, MAX_TRIS_PER_MLT * 3>;
 
-struct hpk_mlt_desc
+struct hpk_mlt
 {
-    inline_array<u32, MAX_VTX_PER_MLT>      vtxIds  = {};
-    inline_array<u8, MAX_TRIS_PER_MLT * 3>  mltTris = {};
-    float3                                  aabbMin = {};
-    float3                                  aabbMax = {};
+    mlt_vtx_array<u32>  vtxIds  = {};
+    mlt_idx_array<u8>   mltTris = {};
 };
 
 struct hpk_raw_mlt_header
@@ -165,12 +157,12 @@ struct hpk_surf
     u32     mltCount    = 0;
 };
 
-struct hpk_meshlet2
+struct hpk_meshlet
 {
-    mlt_attr_vector<pkd_fp32x3>	pos		    = {};
-    mlt_attr_vector<pkd_fp32x3>	norm	    = {};
-    mlt_idx_vector<u8>		    indices	    = {};
-    mlt_idx_vector<u8>		    idxLod	    = {};
+    mlt_vtx_array<pkd_fp32x3>	pos		    = {};
+    mlt_vtx_array<pkd_fp32x3>	norm	    = {};
+    mlt_idx_array<u8>		    indices	    = {};
+    mlt_idx_array<u8>		    idxLod	    = {};
     float					    lodError    = FLT_MAX;
     u16 					    vtxCount    = 0;
     u16                         padding     = 0;
@@ -182,7 +174,7 @@ constexpr u64   LODS_PER_MESHLET = 2; // NOTE: includes the src/lod0
 
 struct hpk_meshlets_w_lod
 {
-    std::span<hpk_meshlet2>	meshlets        = {};
+    std::span<hpk_meshlet>	meshlets        = {};
     float					meshLevelError  = FLT_MAX;
 };
 

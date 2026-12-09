@@ -69,7 +69,13 @@ constexpr float4 Unorm8ToF32( u8x4 unorm )
 }
 
 // AABB
-inline auto ComputeAabb( std::span<const pkd_fp32x3> vertices )
+struct aabb_fp32x2
+{
+    float3 min;
+    float3 max;
+};
+
+inline aabb_fp32x2 ComputeAabb( std::span<const pkd_fp32x3> vertices )
 {
 	float3 min = vertices[ 0 ];
 	float3 max = vertices[ 0 ];
@@ -79,10 +85,10 @@ inline auto ComputeAabb( std::span<const pkd_fp32x3> vertices )
 		min = ht::min( min, vtx );
 		max = ht::max( max, vtx );
 	}
-	return std::tuple{ min, max };
+	return { .min = min, .max = max };
 }
 
-inline auto ComputeAabb( std::ranges::forward_range auto&& vertices )
+inline aabb_fp32x2 ComputeAabb( std::ranges::forward_range auto&& vertices )
 {
 	float3 min = *std::ranges::begin( vertices );
 	float3 max = min;
@@ -92,12 +98,17 @@ inline auto ComputeAabb( std::ranges::forward_range auto&& vertices )
 		min = ht::min( min, vtx );
 		max = ht::max( max, vtx );
 	}
-	return std::tuple{ min, max };
+	return { .min = min, .max = max };
 }
 
-HT_FORCEINLINE auto MergeAabbPair( float3 aMin, float3 aMax, float3 bMin, float3 bMax )
+HT_FORCEINLINE aabb_fp32x2 MergeAabbPair( float3 aMin, float3 aMax, float3 bMin, float3 bMax )
 {
-	return std::tuple{ ht::min( aMin, bMin ), ht::max( aMax, bMax ) };
+	return { .min = ht::min( aMin, bMin ), .max = ht::max( aMax, bMax ) };
+}
+
+HT_FORCEINLINE aabb_fp32x2 MergeAabbPair( aabb_fp32x2 a, aabb_fp32x2 b )
+{
+    return { .min = ht::min( a.min, b.min ), .max = ht::max( a.max, b.max ) };
 }
 
 #include <immintrin.h>

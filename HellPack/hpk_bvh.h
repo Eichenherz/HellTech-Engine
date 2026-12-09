@@ -52,12 +52,13 @@ inline u64 HpkFindClosestNode_PLOC( std::span<const hpk_ploc_bhv_node> nodes, co
     return bestIdx;
 }
 
+// NOTE: the std::span<PRIM_T> is not const bc templates can't convert a span to span<const
 template<TRIVIAL_T PRIM_T>
 inline std::span<PRIM_T> HpkMortonSortPrims_PLOC(
-    std::span<const PRIM_T> mltHeadersBuff,
-    float                   sectorScale,
-    virtual_arena&          tmpArena,
-    virtual_arena&          outArena
+    std::span<PRIM_T>   mltHeadersBuff,
+    float               sectorScale,
+    virtual_arena&      tmpArena,
+    virtual_arena&      outArena
 ) {
     auto memScope = scoped_arena{ tmpArena };
 
@@ -92,7 +93,7 @@ struct hpk_bvh2
 };
 
 template<TRIVIAL_T PRIM_T>
-inline hpk_bvh2 HpkBuildBvh2_PLOC( std::span<const PRIM_T> prims, virtual_arena& outArena, auto&& LmbdStopHeuristic )
+inline hpk_bvh2 HpkBuildBvh2_PLOC( std::span<PRIM_T> prims, virtual_arena& outArena, auto&& LmbdStopHeuristic )
 {
     constexpr u64 SEARCH_RAD = 24;
 
