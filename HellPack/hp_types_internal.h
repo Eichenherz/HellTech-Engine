@@ -5,7 +5,6 @@
 
 #include <ht_core_types.h>
 #include <ht_vec_types.h>
-#include <../HtLib/ht_renderer_types.h>
 
 #include <ht_fixed_string.h>
 
@@ -126,57 +125,20 @@ constexpr bool operator==( const raw_node& a, const raw_node& b )
 
 template<> struct ankerl::unordered_dense::hash<raw_node> : ankerl_hash_as_bytes<raw_node> {};
 
-template<TRIVIAL_T T>
-using mlt_vtx_array = inline_array<T, MAX_VTX_PER_MLT>;
-
-template<TRIVIAL_T T>
-using mlt_idx_array = inline_array<T, MAX_TRIS_PER_MLT * 3>;
-
-struct hpk_mlt
+struct hpk_surf_node
 {
-    mlt_vtx_array<u32>  vtxIds  = {};
-    mlt_idx_array<u8>   mltTris = {};
-};
-
-struct hpk_raw_mlt_header
-{
-    float3  aabbMin                 = {};
-    float3  aabbMax                 = {};
-    u32     offsetInBytes           = 0;
-    u32     fp32x3_AttrSz   : 6     = 0;
-    u32     numAttributes   : 6     = 0;
-    u32     u8_IndicesSz    : 7     = 0;
-    u32     padding         : 13    = 0;
-};
-
-struct hpk_surf
-{
+    trs_t   xform       = {};
     float3  aabbMin     = {};
     float3  aabbMax     = {};
     u32     firstMlt    = 0;
     u32     mltCount    = 0;
 };
 
-struct hpk_meshlet
-{
-    mlt_vtx_array<pkd_fp32x3>	pos		    = {};
-    mlt_vtx_array<pkd_fp32x3>	norm	    = {};
-    mlt_idx_array<u8>		    indices	    = {};
-    mlt_idx_array<u8>		    idxLod	    = {};
-    float					    lodError    = FLT_MAX;
-    u16 					    vtxCount    = 0;
-    u16                         padding     = 0;
-};
-
-
-constexpr float LOD_MESH_LEVEL_RATIO = 0.25f;
-constexpr u64   LODS_PER_MESHLET = 2; // NOTE: includes the src/lod0
-
-struct hpk_meshlets_w_lod
-{
-    std::span<hpk_meshlet>	meshlets        = {};
-    float					meshLevelError  = FLT_MAX;
-};
+constexpr u64   MIN_MLT_COUNT_FOR_LOD_STEP  = 4;
+constexpr float MAX_LOD_STEP_IDX_RATIO      = 0.85f;
+constexpr float LOD_CUTOFF_ANGLE_RATIO      = ht::to_rads( 4.0f / 60.0f ); // NOTE: 1 / 60 is the actual human acuity
+constexpr float LOD_MESH_LEVEL_RATIO        = 0.25f;
+constexpr u64   LODS_PER_MESHLET            = 2; // NOTE: includes the src/lod0
 
 inline u64 HpkHashMeshKey( const hpk_mesh_name& key )
 {

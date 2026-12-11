@@ -62,7 +62,7 @@ namespace ht
     }
 
     constexpr auto permuted_view(
-        const std::ranges::random_access_range auto& src,
+        std::ranges::random_access_range auto&& src,
         const std::ranges::random_access_range auto& remap
     ) {
         return remap | std::views::transform( [ &src ]( auto oldIdx ) HT_LAMBDA_FORCEINLINE -> decltype( auto )

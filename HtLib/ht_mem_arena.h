@@ -218,10 +218,11 @@ concept storage_t = std::ranges::contiguous_range<decltype( S::mem )>
     && std::same_as<std::ranges::range_value_t<decltype( S::mem )>, ELEM_T>
     && requires( S s, u64 reqSzInElems )
 {
-    { s.Grow( reqSzInElems ) }  -> std::same_as<void>;
-    { S::CAN_GROW }             -> std::convertible_to<bool>;
-    { S::OWNS_ELEMENTS }        -> std::convertible_to<bool>;
-    { s.mem }                   -> std::convertible_to<std::span<ELEM_T>>;
+    { s.Grow( reqSzInElems ) }      -> std::same_as<void>;
+    { s.Shrink( reqSzInElems ) }    -> std::same_as<void>;
+    { S::CAN_GROW }                 -> std::convertible_to<bool>;
+    { S::OWNS_ELEMENTS }            -> std::convertible_to<bool>;
+    { s.mem }                       -> std::convertible_to<std::span<ELEM_T>>;
 };
 
 template<typename T, u64 N>
@@ -233,6 +234,7 @@ struct inline_storage
     std::array<T, N>        mem = {};
 
     void Grow( this inline_storage&, u64 reqSzInElems ) { HT_ASSERT( reqSzInElems <= N ); }
+    void Shrink( this inline_storage&, u64 ) { /* NO OP */ }
 };
 
 template<typename T>
@@ -244,6 +246,7 @@ struct borrowed_storage
     std::span<T>            mem             = {};
 
     void Grow( this borrowed_storage& self, u64 reqSzInElems ) { HT_ASSERT( reqSzInElems <= std::size( self.mem ) ); }
+    void Shrink( this borrowed_storage&, u64 ) { /* NO OP */ }
 };
 
 template<TRIVIAL_T T, arena_t ARENA_T = linear_arena>
@@ -275,6 +278,7 @@ struct arena_storage
 
         self.mem = { std::data( self.mem ), stretchedSzInBytes / sizeof( T ) };
     }
+    void Shrink( this auto&, u64 ) { /* NO OP */ }
 };
 
 template<TRIVIAL_T T>
@@ -304,6 +308,13 @@ struct virtual_storage
         HT_ASSERT( ~0ull != stretchedSzInBytes );
 
         self.mem = { std::data( self.mem ), stretchedSzInBytes / sizeof( T ) };
+    }
+    void Shrink( this auto&& self, u64 newSzInElems )
+    {
+        u64 rewindInBytes = ( 0 == newSzInElems ) ? self.arena.Mark()
+            : ( std::size( self.mem ) - newSzInElems ) * sizeof( T );
+        self.arena.RewindBy( rewindInBytes );
+        self.mem = { std::data( self.mem ), newSzInElems };
     }
 };
 

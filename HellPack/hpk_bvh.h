@@ -25,6 +25,13 @@ struct hpk_ploc_bhv_node
     u32     isLeaf      : 1     = 0;
 };
 
+struct hpk_sortable_mlt
+{
+    float3          aabbMin = {};
+    float3          aabbMax = {};
+    hpk_mlt_header  mltHdr  = {};
+};
+
 inline u64 HpkFindClosestNode_PLOC( std::span<const hpk_ploc_bhv_node> nodes, const u64 idx, const u64 searchRadius )
 {
     u64 begMergeRangeIdx = ( idx > searchRadius ) ? idx - searchRadius : 0;

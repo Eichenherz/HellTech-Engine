@@ -42,39 +42,39 @@ struct ht_array : STORAGE_T
 
     ht_array( STORAGE_T srcStorage ) : STORAGE_T{ srcStorage } {}
 
-    auto*       data( this auto&& self ) { return ( ht_const_like_ptr<T, decltype( self )> ) std::data( self.mem ); }
+    auto*           data( this auto&& self ) { return ( ht_const_like_ptr<T, decltype( self )> ) std::data( self.mem ); }
 
-    auto        begin( this auto&& self )   { return std::data( self ); }
-    auto        end( this auto&& self )     { return std::data( self ) + self.elemCount; }
-    auto        rbegin( this auto&& self )  { return std::reverse_iterator{ std::end( self ) }; }
-    auto        rend( this auto&& self )    { return std::reverse_iterator{ std::begin( self ) }; }
+    auto            begin( this auto&& self )   { return std::data( self ); }
+    auto            end( this auto&& self )     { return std::data( self ) + self.elemCount; }
+    auto            rbegin( this auto&& self )  { return std::reverse_iterator{ std::end( self ) }; }
+    auto            rend( this auto&& self )    { return std::reverse_iterator{ std::begin( self ) }; }
 
-    auto&       operator[]( this auto&& self, u64 i ) { HT_ASSERT( i < self.elemCount ); return std::data( self )[ i ]; }
+    auto&           operator[]( this auto&& self, u64 i ) { HT_ASSERT( i < self.elemCount ); return std::data( self )[ i ]; }
     // TODO: remove
-    auto&       back( this auto&& self )    { return self[ self.elemCount - 1 ]; }
+    auto&           back( this auto&& self )    { return self[ self.elemCount - 1 ]; }
 
     u64             size( this const ht_array& self )       { return self.elemCount; }
     constexpr u64   capacity( this const ht_array& self )   { return std::size( self.mem ); }
     void            reserve( this ht_array& self, u64 n )   { if( n > std::size( self.mem ) ) self.Grow( n ); }
 
-    void        clear( this ht_array& self ) { self.elemCount = 0; }
+    void            clear( this ht_array& self ) { self.shrink_by( self.elemCount ); }
 
-    T&          push_back( this ht_array& self, const T& v ) { return self.emplace_back( v ); }
-    T&          emplace_back( this ht_array& self, auto&&... args )
+    T&              push_back( this ht_array& self, const T& v ) { return self.emplace_back( v ); }
+    T&              emplace_back( this ht_array& self, auto&&... args )
     {
         self.reserve( self.elemCount + 1 ); return self.mem[ self.elemCount++ ] = T{ FWD( args )... };
     }
-    std::span<T> append_range( this ht_array& self, std::ranges::input_range auto&& r );
-    T           pop_back( this ht_array& self ) { HT_ASSERT( 0 != self.elemCount ); return self.mem[ --self.elemCount ]; }
+    std::span<T>    append_range( this ht_array& self, std::ranges::input_range auto&& r );
+    T               pop_back( this ht_array& self ) { HT_ASSERT( 0 != self.elemCount ); return self.mem[ --self.elemCount ]; }
 
-    T*          erase( this ht_array& self, const T* pos ) { return self.erase( pos, pos + 1 ); }
-    T*          erase( this ht_array& self, const T* first, const T* last );
+    T*              erase( this ht_array& self, const T* pos ) { return self.erase( pos, pos + 1 ); }
+    T*              erase( this ht_array& self, const T* first, const T* last );
 
-    void        resize( this ht_array& self, u64 n ) { self.resize( n, T{} ); }
-    void        resize( this ht_array& self, u64 n, const T& v );
+    void            resize( this ht_array& self, u64 n ) { self.resize( n, T{} ); }
+    void            resize( this ht_array& self, u64 n, const T& v );
 
-    u64         grow_by( this ht_array& self, u64 n );
-    u64         shrink_by( this ht_array& self, u64 n );
+    u64             grow_by( this ht_array& self, u64 n );
+    u64             shrink_by( this ht_array& self, u64 n );
 };
 
 template<TRIVIAL_T T, storage_t<T> STORAGE_T>
@@ -91,6 +91,7 @@ u64 ht_array<T, STORAGE_T>::shrink_by( this ht_array& self, u64 n )
 {
     HT_ASSERT( n <= self.elemCount );
     self.elemCount -= n;
+    self.Shrink( self.elemCount );
     return self.elemCount;
 }
 
