@@ -17,8 +17,6 @@ constexpr u64   PLAYER_LOAD_RADIUS_IN_CELLS = 2;
 constexpr u64   SECTOR_CACHE_DIM_IN_CELLS   = 2 * ( PLAYER_LOAD_RADIUS_IN_CELLS + 1 ) + 1;
 
 constexpr u64   MIN_GRID_CELL_DIM_IN_METERS = 128;
-
-constexpr u64   ZSTD_COMPRESSION_LEVEL      = 19;
 /*
  *---------------------------------------------------------------------------------------
  *                                  HELL_PACK LAYOUT

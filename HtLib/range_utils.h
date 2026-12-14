@@ -38,6 +38,9 @@ constexpr bool ByteEqual( const std::ranges::contiguous_range auto& a, const std
 template<typename R>
 concept CONTIGUOUS_RANGE_T = std::ranges::contiguous_range<R>;
 
+template<typename R>
+concept TRIVIAL_RANGE_T = CONTIGUOUS_RANGE_T<R> && TRIVIAL_T<std::ranges::range_value_t<R>>;
+
 template<typename T>
 concept KV_QSORT_ELEM_T = std::is_arithmetic_v<T> && ( 4 == sizeof( T ) || 8 == sizeof( T ) );
 

@@ -348,6 +348,25 @@ inline hpk_meshopt_simplification MeshoptSimplifyMeshSparse(
     return { .idxBuff = lod, .error = lodError };
 }
 
+HT_FORCEINLINE u64 MeshoptVtxStreamEncodingSizeBound( const TRIVIAL_RANGE_T auto& stream )
+{
+    return meshopt_encodeVertexBufferBound( std::size( stream ), sizeof( stream[ 0 ] ) );
+}
+
+inline std::span<u8> MeshoptEncodeVtxStream( const TRIVIAL_RANGE_T auto& stream, std::span<u8> encBuff )
+{
+    u64 encStreamSize = meshopt_encodeVertexBufferLevel( &encBuff[ 0 ], std::size( encBuff ),
+        &stream[ 0 ], std::size( stream ), sizeof( stream[ 0 ] ), 3, -1 );
+    return encBuff.subspan( 0, encStreamSize );
+}
+
+inline std::span<u8> MeshoptEncodeIdxStream( const TRIVIAL_RANGE_T auto& stream, std::span<u8> encBuff )
+{
+    u64 encStreamSize = meshopt_encodeIndexBuffer( &encBuff[ 0 ], std::size( encBuff ),
+        &stream[ 0 ], std::size( stream ) );
+    return encBuff.subspan( 0, encStreamSize );
+}
+
 template<TRIVIAL_T T>
 inline void MeshoptDecodeVtxStream( std::span<T> dst, std::span<const u8> src )
 {

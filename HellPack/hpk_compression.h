@@ -1,0 +1,94 @@
+#pragma once
+
+#ifndef HPK_COMPRESSION_H
+#define HPK_COMPRESSION_H
+
+#include <ht_core_types.h>
+#include <ht_error.h>
+#include <ht_mem_arena.h>
+
+#include <span>
+
+#define ZSTD_STATIC_LINKING_ONLY
+#include <zstd.h>
+
+#define ZSTD_CHECK( zstdExpr )                                                          \
+do {                                                                                    \
+    constexpr char DEV_ERR_STR[] = RUNTIME_ERR_LINE_FILE_STR;                           \
+    u64 zstdRes = zstdExpr;                                                             \
+    if( ZSTD_isError( zstdRes ) )                                                       \
+    {                                                                                   \
+        HtPrintErrAndDie( "{} \nERR: {}", DEV_ERR_STR, ZSTD_getErrorName( zstdRes ) );  \
+    }                                                                                   \
+} while( 0 )
+
+constexpr u64   ZSTD_INTERNAL_COMPRESSION_LEVEL      = 3;
+
+inline ZSTD_CCtx* HpkMakeZSTDStaticContext( arena_t auto& arena )
+{
+    u64        zstdSz   = ZSTD_estimateCCtxSize( ZSTD_INTERNAL_COMPRESSION_LEVEL );
+    ZSTD_CCtx* pZstdCtx = ZSTD_initStaticCCtx( arena.Alloc( zstdSz, 8 ), zstdSz );
+    HT_ASSERT( pZstdCtx );
+    return pZstdCtx;
+}
+
+inline ZSTD_CStream* HpkMakeZSTDStreamingContext( arena_t auto& arena )
+{
+    u64           zstdSz   = ZSTD_estimateCStreamSize( ZSTD_INTERNAL_COMPRESSION_LEVEL );
+    ZSTD_CStream* pZstdCtx = ZSTD_initStaticCStream( arena.Alloc( zstdSz, 8 ), zstdSz );
+    HT_ASSERT( pZstdCtx );
+    ZSTD_CHECK( ZSTD_CCtx_setParameter( pZstdCtx, ZSTD_c_compressionLevel, ZSTD_INTERNAL_COMPRESSION_LEVEL ) );
+    return pZstdCtx;
+}
+
+inline std::span<u8> HpkZSTDCompressInMem(
+    ZSTD_CCtx *const    pZstdCtx,
+    std::span<const u8> rawView,
+    virtual_array<u8>&  vrtArray
+) {
+    u64         compBound   = ZSTD_compressBound( std::size( rawView ) );
+    std::span   copyMem     = vrtArray.append_range( std::views::repeat( ( u8 ) 0, ( i64 ) compBound ) );
+    u64         compSize    = ZSTD_compressCCtx( pZstdCtx, &copyMem[ 0 ], compBound, &rawView[ 0 ],
+        std::size( rawView ), ZSTD_INTERNAL_COMPRESSION_LEVEL );
+
+    ZSTD_CHECK( compSize );
+    HT_ASSERT( std::size( rawView ) > compSize );
+
+    return copyMem.subspan( 0, compSize );
+}
+
+inline std::span<u8> HpkZSTDDecompressInMem( std::span<const u8> compView, virtual_array<u8>& vrtArray )
+{
+    u64         rawSize = ZSTD_getFrameContentSize( &compView[ 0 ], std::size( compView ) );
+    std::span   rawMem  = vrtArray.append_range( std::views::repeat( ( u8 ) 0, ( i64 ) rawSize ) );
+
+    ZSTD_CHECK( ZSTD_decompress( &rawMem[ 0 ], rawSize, &compView[ 0 ], std::size( compView ) ) );
+
+    return rawMem;
+}
+
+inline u64 HpkZSTDCompressStream(
+    ZSTD_CStream *const pZstdCtx,
+    std::span<const u8> rawView,
+    auto&               fileBuff,
+    virtual_arena&      arena
+) {
+    auto            outChunk    = std::span{ ArenaNewArray<u8>( arena, ZSTD_CStreamOutSize() ) };
+    ZSTD_inBuffer   in          = { .src = &rawView[ 0 ], .size = std::size( rawView ), .pos = 0 };
+
+    u64             compSize    = 0;
+    for( u64 remaining = 1; remaining; )
+    {
+        ZSTD_outBuffer out = { .dst = &outChunk[ 0 ], .size = std::size( outChunk ), .pos = 0 };
+        remaining = ZSTD_compressStream2( pZstdCtx, &out, &in, ZSTD_e_end );
+        ZSTD_CHECK( remaining );
+
+        fileBuff.AppendBytesBlocking( outChunk.subspan( 0, out.pos ) );
+
+        compSize += out.pos;
+    }
+
+    return compSize;
+}
+
+#endif //!HPK_COMPRESSION_H

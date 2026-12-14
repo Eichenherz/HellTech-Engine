@@ -1,25 +1,21 @@
 #pragma once
 
-#ifndef __HP_ENCODING_H__
-#define __HP_ENCODING_H__
+#ifndef HPK_ENCODING_H
+#define HPK_ENCODING_H
 
 #include <ht_core_types.h>
 
 #include <meshoptimizer.h>
 
 #include <ht_math.h>
-#include <../HtLib/ht_renderer_types.h>
+#include <ht_renderer_types.h>
 
-inline float SignNonZero( float e )
-{
-	return ( e >= 0.0f ) ? 1.0f : -1.0f;
-}
+HT_FORCEINLINE float SignNonZero( float e ) { return ( e >= 0.0f ) ? 1.0f : -1.0f; }
 
 template<u32 BIT_COUNT>
 constexpr u32 SnormBits( float v )
 {
-	constexpr u32 MASK = ( 1u << BIT_COUNT ) - 1;
-	return std::bit_cast<u32>( meshopt_quantizeSnorm( v, BIT_COUNT ) ) & MASK;
+	return std::bit_cast<u32>( meshopt_quantizeSnorm( v, BIT_COUNT ) ) & ( ( 1u << BIT_COUNT ) - 1 );
 }
 
 inline float2 EncodeOctaNormal( float3 n )
@@ -60,9 +56,9 @@ inline float EncodeTanToAngle( float3 decodedNormal, float3 t )
 
 	float cosA  = t.x * tanRef.x + t.y * tanRef.y + t.z * tanRef.z;
 	float sinA  = t.x * btnRef.x  + t.y * btnRef.y  + t.z * btnRef.z;
-	float angle = std::atan2f( sinA, cosA );  // [-π, π]
+	float angle = std::atan2f( sinA, cosA );  // [ -pi, pi ]
 
-	return angle * std::numbers::inv_pi_v<float>; // [-1, 1] for snorm
+	return angle * std::numbers::inv_pi_v<float>; // [ -1, 1 ] for snorm
 }
 
 static_assert( ( 2 * BIT_DEPTH_OCT_N + BIT_DEPTH_TAN_A + BIT_DEPTH_BTN_S ) == BitCount<u32>() );
@@ -91,10 +87,8 @@ inline i32 RestoreSign( u32 comp, u32 bitDepth )
 	return i32( ( comp ^ bitmask ) - bitmask );
 }
 
-struct mlt_quantized_grid
+struct hpk_quantized_grid
 {
-    static constexpr u32 MAX_BIT_DEPTH = 21;
-
 	float3	quantAabbMin;
 	float3	quantAabbMax;
 	u32x3	bitDepthPerAxis;
@@ -103,17 +97,16 @@ struct mlt_quantized_grid
     float	gridQuantMaxErr;
 };
 
-constexpr u64 QUANT_POS_BIT_DEPTH_BOUND = 3 * mlt_quantized_grid::MAX_BIT_DEPTH;
+constexpr u64 MLT_MAX_BIT_DEPTH         = 21;
+constexpr u64 QUANT_POS_BIT_DEPTH_BOUND = 3 * MLT_MAX_BIT_DEPTH;
 
-inline mlt_quantized_grid HpkMakeMltQuantizedGrid( float3 aabbMin, float3 aabbMax )
+inline hpk_quantized_grid HpkMakeQuantizedGrid( float3 aabbMin, float3 aabbMax, u32 maxBitDepth )
 {
-    float3  aabbExt         = ( aabbMax - aabbMin ) * 0.5f;
+    float3  aabbExt         = aabbMax - aabbMin;
     u32     maxDim          = ( u32 ) std::ceilf( std::max( { aabbExt.x, aabbExt.y, aabbExt.z } ) );
     // NOTE: 23 bc floats have 23 bits for mantissa
-    u32     gridResInBits   = std::min( mlt_quantized_grid::MAX_BIT_DEPTH, u32( 23 - std::bit_width( maxDim ) ) );
+    u32     gridResInBits   = std::min( maxBitDepth, u32( 24 - std::bit_width( maxDim ) ) );
 	u32     gridStep        = 1u << gridResInBits;
-
-    float   invGridFactor   = 1.0f / float( gridStep );
 
 	float3  snappedAabbMin = ht::floor( aabbMin * ( float ) gridStep );
     float3  snappedAabbMax = ht::ceil( aabbMax * ( float ) gridStep );
@@ -124,6 +117,8 @@ inline mlt_quantized_grid HpkMakeMltQuantizedGrid( float3 aabbMin, float3 aabbMa
 		( u32 ) std::bit_width<u32>( ( u32 ) std::abs( snappedAabbMax.z - snappedAabbMin.z ) )
 	};
 	HT_ASSERT( ht::any( u32x3{} != mltBitDepthPerAxis ) );
+
+    float   invGridFactor   = 1.0f / float( gridStep );
 
 	return {
 		.quantAabbMin		= snappedAabbMin * invGridFactor,
@@ -143,7 +138,7 @@ inline u32 QuantizeVertexPosCompWithAnchor( float comp, float quantAnchor, u32 g
     return u32( quantPos );
 }
 
-inline u32x3 HpkEncodeMltVertexPosition( const mlt_quantized_grid& grid, float3 p )
+inline u32x3 HpkEncodeMltVertexPosition( const hpk_quantized_grid& grid, float3 p )
 {
 	return {
 		QuantizeVertexPosCompWithAnchor( p.x, grid.quantAabbMin.x, grid.gridResInBits ),
@@ -167,7 +162,7 @@ inline float HpkMaxQuantError( float comp, float gridQuantMaxErr )
     return gridQuantMaxErr + 2.0f * ulpErr;
 }
 
-inline bool HpkDecodeVerifyQuantized( float3 pos, u32x3 encPos, const mlt_quantized_grid& grid )
+inline bool HpkDecodeVerifyQuantized( float3 pos, u32x3 encPos, const hpk_quantized_grid& grid )
 {
 	float decX = DecodeVertexPosCompWithAnchor(
 	    encPos.x, ( float ) grid.gridStep, grid.quantAabbMin.x, grid.bitDepthPerAxis.x );
@@ -188,4 +183,4 @@ inline bool HpkDecodeVerifyQuantized( float3 pos, u32x3 encPos, const mlt_quanti
 	return ht::all( quantErr <= maxQuantErr );
 }
 
-#endif // !__HP_ENCODING_H__
+#endif // !HPK_ENCODING_H

@@ -23,6 +23,8 @@ struct hpk_ploc_bhv_node
     float3  aabbMax             = {};
     u32     firstIdx    : 30    = 0;
     u32     isLeaf      : 1     = 0;
+    u32     numTris     : 32    = 0;
+    u32     padding             = 0;
 };
 
 struct hpk_sortable_mlt
@@ -93,44 +95,39 @@ inline std::span<PRIM_T> HpkMortonSortPrims_PLOC(
     return mortonSortedMltHeaders;
 }
 
-struct hpk_bvh2
-{
-    std::span<hpk_ploc_bhv_node>    nodes       = {};
-    u64                             numRoots    = 0;
-};
 
 template<TRIVIAL_T PRIM_T>
-inline hpk_bvh2 HpkBuildBvh2_PLOC( std::span<PRIM_T> prims, virtual_arena& outArena, auto&& LmbdStopHeuristic )
+inline std::span<hpk_ploc_bhv_node> HpkBuildBvh2_PLOC( std::span<PRIM_T> prims, virtual_arena& outArena )
 {
-    constexpr u64 SEARCH_RAD = 24;
+    constexpr u64 SEARCH_RAD = 16;
 
     u64  primCount      = std::size( prims );
 
-    auto bvh2Nodes      = borrowed_array{ ArenaNewArray<hpk_ploc_bhv_node>(
-                            outArena, 2 * primCount - 1 ) };
+    auto bvh2Nodes      = borrowed_array{ ArenaNewArray<hpk_ploc_bhv_node>( outArena, 2 * primCount - 1 ) };
 
     auto memScope       = scoped_arena{ outArena };
 
     auto currentNodes   = borrowed_array{ ArenaNewArray<hpk_ploc_bhv_node>( memScope, primCount ) };
     auto nextNodes      = borrowed_array{ ArenaNewArray<hpk_ploc_bhv_node>( memScope, primCount ) };
     auto idxToMerge     = borrowed_array{ ArenaNewArray<u64>( memScope, primCount ) };
+
     bvh2Nodes.resize( 2 * primCount - 1 );
     idxToMerge.resize( primCount );
     // NOTE: init leaves
-    for( u64 pi = 0; pi < primCount; ++pi )
+    for( auto[ pi, thisPrim ] : prims | std::views::enumerate )
     {
         currentNodes.push_back( {
-            .aabbMin    = prims[ pi ].aabbMin,
-            .aabbMax    = prims[ pi ].aabbMax,
+            .aabbMin    = thisPrim.aabbMin,
+            .aabbMax    = thisPrim.aabbMax,
             .firstIdx   = ( u32 ) pi,
-            .isLeaf     = true
+            .isLeaf     = true,
+            .numTris    = thisPrim.mltHdr.triCount
         } );
     }
 
     // NOTE: merge leaves until only 1 is left or until heuristic stops it
 
     u64 currBvhIdx  = std::size( bvh2Nodes );
-    u64 numRoots    = 0;
     while( std::size( currentNodes ) > 1 )
     {
         for( u64 cni = 0; cni < std::size( currentNodes ); ++cni )
@@ -161,20 +158,11 @@ inline hpk_bvh2 HpkBuildBvh2_PLOC( std::span<PRIM_T> prims, virtual_arena& outAr
                 hpk_ploc_bhv_node parent = {
                     .aabbMin    = ht::min( n0.aabbMin, n1.aabbMin ),
                     .aabbMax    = ht::max( n0.aabbMax, n1.aabbMax ),
-                    .firstIdx   = ( u32 ) currBvhIdx
+                    .firstIdx   = ( u32 ) currBvhIdx,
+                    .numTris    = n0.numTris + n1.numTris
                 };
 
-                if( LmbdStopHeuristic( parent.aabbMax - parent.aabbMin ) )
-                {
-                    currBvhIdx += 2;
-                    bvh2Nodes[ numRoots++ ] = n0;
-                    bvh2Nodes[ numRoots++ ] = n1;
-                    continue;
-                }
-
                 nextNodes.push_back( parent );
-
-
             }
             else
             {
@@ -184,13 +172,10 @@ inline hpk_bvh2 HpkBuildBvh2_PLOC( std::span<PRIM_T> prims, virtual_arena& outAr
         }
         std::swap( nextNodes, currentNodes );
     }
-    for( const hpk_ploc_bhv_node& node : currentNodes )
-    {
-        bvh2Nodes[ numRoots++ ] = node;
-    }
-    HT_ASSERT( numRoots <= currBvhIdx );
+    HT_ASSERT( ( 1 == std::size( currentNodes ) ) && ( 1 == currBvhIdx ) );
+    bvh2Nodes[ 0 ] = currentNodes[ 0 ];
 
-    return { .nodes = bvh2Nodes, .numRoots = numRoots };
+    return std::span{ bvh2Nodes };
 }
 
 #endif //!HELLTECH_HPK_BVH_H
