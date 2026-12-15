@@ -61,30 +61,33 @@ CONSTEXPR u64 MAX_MESHLETS_PER_MESH = ~u16( 0 );
 
 // NOTE: we can pack x4 bc we know the exact count of LODs; this is tailored to 4 lods only !!!!
 
-struct gpu_mesh_bounds
+struct gpu_surf_lod
 {
-	pkd_fp32x4  lod4Err; // NOTE: monotonically increasing x -> w
-	pkd_fp32x3	aabbMin; // NOTE: we only quantize the meshlet aabbs be they're the main "draw primitive"
-	pkd_fp32x3	aabbMax;
-};
-
-struct gpu_mesh_lod
-{
-    u32 payloadStartInBytes; // NOTE: 4 GBs of geometry is plenty i guess
-    u32 firstMlt;
-    u32 mltCount;
-    //u64 payloadStartIn8Bytes : 27;
-    //u64 firstMlt : 21;
-    //u64 mltCount : 16;
+    u32 payloadFirstByte; // NOTE: 4 GBs of geometry is plenty i guess
+    u32 firstMlt_MLtCount;
 };
 
 // TODO: we should prolly just use the hell_pack for this stuff and enforce it as a format basically ?
 struct gpu_mesh
 {
-    pkd_fp32x4	    lod4Err; // NOTE: monotonically increasing x -> w
+    pkd_fp32x3	    aabbMin;
+    pkd_fp32x3	    aabbMax;
+    pkd_fp32x3	    lod4Err; // NOTE: monotonically increasing x -> w; we never store x BC it is 0
+    gpu_surf_lod    lods[ MAX_LOD_LEVELS_COUNT ];
+};
+
+struct gpu_pkd_surface
+{
+    pkd_fp32x3	    lod3Err; // NOTE: monotonically increasing x -> w; we never store x BC it is 0
     pkd_fp32x3	    aabbMin; // NOTE: we only quantize the meshlet aabbs bc they're the main "draw primitive"
     pkd_fp32x3	    aabbMax;
-    gpu_mesh_lod    lods[ MAX_LOD_LEVELS_COUNT ];
+
+    u32             lod0_pldFirstByte;
+    u32             lod1_pldFirstByte;
+    u32             lod01_firstMlt_MltCount;
+    u32             lod2_pldFirstByte;
+    u32             lod3_pldFirstByte;
+    u32             lod23_firstMlt_MltCount;
 };
 
 #ifndef __cplusplus
@@ -106,7 +109,7 @@ CONSTEXPR u64 MLT_MAX_INDEX		= 1ull << 12;
 // NOTE: this 2 level LOD scheme is inspired by https://x.com/zeuxcg/status/1810841187433205817
 
 // NOTE: the payload will be LOCAL and laid as [ pos ][ attrs ][ idxLOD0 ][ idxLOD1 ]
-struct gpu_meshlet
+struct [[deprecated]] gpu_meshlet
 {
 	pkd_fp32x3	aabbMin;
 	pkd_fp32x3	aabbMax;
@@ -116,6 +119,65 @@ struct gpu_meshlet
 	u32		    packed8_12_12_VtxCount_Lod_01_IdxCount;
 	float	    lodError;
 };
+
+struct gpu_pkd_mlt
+{
+    pkd_fp32x3	aabbMin;
+    pkd_fp32x3	aabbMax;
+    u32         _word0;
+    // offsetInPayload_4MB  : 20    // NOTE: always 4 bytes aligned; start wr to a parent's surface LOD
+    // vtxCountMinus1       : 6     // NOTE: minus 1 bc we hold in the range 1 - MAX_MLT_ smth _COUNT !!!
+    // lodTriCountMinus1    : 6
+    u32         _word1;
+    // triCountMinus1       : 7
+    // gridResInBits        : 5
+    // bitDepthX            : 5
+    // bitDepthY            : 5
+    // bitDepthZ            : 5
+    float       lodError;
+};
+
+struct gpu_mlt
+{
+    pkd_fp32x3	aabbMin;
+    pkd_fp32x3	aabbMax;
+    u32         offsetInPayload_4MB;
+    u32         vtxCount;
+    u32         triCount;
+    u32         lodTriCount;
+    u32         gridResInBits;
+    pkd_u32x3   bitDepth;
+    float       lodError;
+};
+
+inline gpu_pkd_mlt HtPackGpuMeshlet( gpu_mlt mlt )
+{
+    gpu_pkd_mlt pkdMlt = {
+        mlt.aabbMin,
+        mlt.aabbMax,
+        ( mlt.offsetInPayload_4MB >> 2 ) | ( ( mlt.vtxCount - 1 ) << 20 ) | ( ( mlt.lodTriCount - 1 ) << 26 ),
+        ( mlt.triCount - 1 ) | ( mlt.gridResInBits << 7 )
+            | ( mlt.bitDepth.x << 12 ) | ( mlt.bitDepth.y << 17 ) | ( mlt.bitDepth.z << 22 ),
+        mlt.lodError
+    };
+    return pkdMlt;
+}
+
+inline gpu_mlt HtUnpackGpuMeshlet( gpu_pkd_mlt pkdMlt )
+{
+    gpu_mlt mlt = {
+        pkdMlt.aabbMin,
+        pkdMlt.aabbMax,
+        ( pkdMlt._word0 & 0xFFFFF ) << 2,
+        ( ( pkdMlt._word0 >> 20 ) & 0x3F ) + 1,
+        ( pkdMlt._word1 & 0x7F ) + 1,
+        ( pkdMlt._word0 >> 26 ) + 1,
+        ( pkdMlt._word1 >> 7 ) & 0x1F,
+        pkd_u32x3( ( pkdMlt._word1 >> 12 ) & 0x1F, ( pkdMlt._word1 >> 17 ) & 0x1F, ( pkdMlt._word1 >> 22 ) & 0x1F ),
+        pkdMlt.lodError
+    };
+    return mlt;
+}
 
 #ifndef __cplusplus
 u32x3 UnpackMeshletVtxAndLodIdxCount( in gpu_meshlet mlt )
@@ -137,8 +199,7 @@ u32x2 GPUMeshletComputeVtxStreamSizes( in gpu_meshlet mlt )
 }
 #endif
 
-STATIC_ASSERT( 48 == sizeof( gpu_meshlet ), "Size mismatch!" );
-STATIC_ASSERT( ( 1ull << 12) == MLT_MAX_INDEX, "The max mltidx convention is broken" );
+STATIC_ASSERT( 36 == sizeof( gpu_pkd_mlt ), "Size mismatch!" );
 
 struct dispatch_command
 {

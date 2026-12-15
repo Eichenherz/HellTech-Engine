@@ -27,13 +27,6 @@ struct hpk_ploc_bhv_node
     u32     padding             = 0;
 };
 
-struct hpk_sortable_mlt
-{
-    float3          aabbMin = {};
-    float3          aabbMax = {};
-    hpk_mlt_header  mltHdr  = {};
-};
-
 inline u64 HpkFindClosestNode_PLOC( std::span<const hpk_ploc_bhv_node> nodes, const u64 idx, const u64 searchRadius )
 {
     u64 begMergeRangeIdx = ( idx > searchRadius ) ? idx - searchRadius : 0;
@@ -60,41 +53,6 @@ inline u64 HpkFindClosestNode_PLOC( std::span<const hpk_ploc_bhv_node> nodes, co
 
     return bestIdx;
 }
-
-// NOTE: the std::span<PRIM_T> is not const bc templates can't convert a span to span<const
-template<TRIVIAL_T PRIM_T>
-inline std::span<PRIM_T> HpkMortonSortPrims_PLOC(
-    std::span<PRIM_T>   mltHeadersBuff,
-    float               sectorScale,
-    virtual_arena&      tmpArena,
-    virtual_arena&      outArena
-) {
-    auto memScope = scoped_arena{ tmpArena };
-
-    std::span<u64> mltMortonKeyBuff = ArenaNewArray<u64>( memScope, std::size( mltHeadersBuff ) );
-    for( auto[ mlt, mortonKey ]
-        : std::views::zip( mltHeadersBuff, mltMortonKeyBuff ) )
-    {
-        float3  center          = ( mlt.aabbMax + mlt.aabbMin ) * 0.5f;
-        float3  scaledCenter    = ( ( center / sectorScale ) + 1.0f ) * 0.5f;
-        // NOTE: bc we can't use floats directly for morton encoding we'll use the max available range
-        u32x3   quantCenter     = ht::vec_cast<u32x3>( ht::round( scaledCenter * ( float ) ( ( 1u << 21 ) - 1 ) ) );
-
-                mortonKey       =  MortonEncode3D<u64>( quantCenter );
-    }
-
-    std::span<u32> mltHeaderIdxBuff = ArenaNewArray<u32>( memScope, std::size( mltHeadersBuff ) );
-    std::ranges::iota( mltHeaderIdxBuff, 0u );
-
-    ht::kv_qsort( &mltMortonKeyBuff[ 0 ], &mltHeaderIdxBuff[ 0 ], std::size( mltMortonKeyBuff ) );
-
-    std::span mortonSortedMltHeaders = ArenaNewArray<PRIM_T>(
-        outArena, std::size( mltHeadersBuff ) );
-    std::ranges::copy( ht::permuted_view( mltHeadersBuff, mltHeaderIdxBuff ), &mortonSortedMltHeaders[ 0 ] );
-
-    return mortonSortedMltHeaders;
-}
-
 
 template<TRIVIAL_T PRIM_T>
 inline std::span<hpk_ploc_bhv_node> HpkBuildBvh2_PLOC( std::span<PRIM_T> prims, virtual_arena& outArena )

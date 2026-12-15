@@ -125,15 +125,6 @@ constexpr bool operator==( const raw_node& a, const raw_node& b )
 
 template<> struct ankerl::unordered_dense::hash<raw_node> : ankerl_hash_as_bytes<raw_node> {};
 
-struct hpk_surf_node
-{
-    trs_t   xform       = {};
-    float3  aabbMin     = {};
-    float3  aabbMax     = {};
-    u32     firstMlt    = 0;
-    u32     mltCount    = 0;
-};
-
 constexpr u64   MIN_MLT_COUNT_FOR_LOD_STEP  = 4;
 constexpr float MAX_LOD_STEP_IDX_RATIO      = 0.85f;
 constexpr float LOD_CUTOFF_ANGLE_RATIO      = ht::to_rads( 4.0f / 60.0f ); // NOTE: 1 / 60 is the actual human acuity

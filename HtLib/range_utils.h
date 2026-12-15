@@ -74,6 +74,15 @@ namespace ht
         } );
     }
 
+    template<
+        std::ranges::common_range R,
+        std::output_iterator<std::ranges::range_value_t<R>> OutIt,
+        typename BinOp = std::minus<>>
+    constexpr OutIt adjacent_op( R&& range, OutIt dest, BinOp op = {} )
+    {
+        return std::adjacent_difference( std::ranges::begin( range ), std::ranges::end( range ), dest, op );
+    }
+
     void kv_qsort( KV_QSORT_ELEM_T auto* keys, KV_QSORT_ELEM_T auto* vals, u64 count );
 }
 
