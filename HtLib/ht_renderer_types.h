@@ -125,16 +125,15 @@ struct gpu_pkd_mlt
     pkd_fp32x3	aabbMin;
     pkd_fp32x3	aabbMax;
     u32         _word0;
-    // offsetInPayload_4MB  : 20    // NOTE: always 4 bytes aligned; start wr to a parent's surface LOD
+    // offsetInPayload_4MB  : 21    // NOTE: always 4 bytes aligned; start wr to a parent's surface LOD
     // vtxCountMinus1       : 6     // NOTE: minus 1 bc we hold in the range 1 - MAX_MLT_ smth _COUNT !!!
-    // lodTriCountMinus1    : 6
+    // padding              : 5
     u32         _word1;
     // triCountMinus1       : 7
-    // gridResInBits        : 5
     // bitDepthX            : 5
     // bitDepthY            : 5
     // bitDepthZ            : 5
-    float       lodError;
+    // gridResInBits        : 5
 };
 
 struct gpu_mlt
@@ -144,10 +143,8 @@ struct gpu_mlt
     u32         offsetInPayload_4MB;
     u32         vtxCount;
     u32         triCount;
-    u32         lodTriCount;
     u32         gridResInBits;
     pkd_u32x3   bitDepth;
-    float       lodError;
 };
 
 inline gpu_pkd_mlt HtPackGpuMeshlet( gpu_mlt mlt )
@@ -155,10 +152,9 @@ inline gpu_pkd_mlt HtPackGpuMeshlet( gpu_mlt mlt )
     gpu_pkd_mlt pkdMlt = {
         mlt.aabbMin,
         mlt.aabbMax,
-        ( mlt.offsetInPayload_4MB >> 2 ) | ( ( mlt.vtxCount - 1 ) << 20 ) | ( ( mlt.lodTriCount - 1 ) << 26 ),
-        ( mlt.triCount - 1 ) | ( mlt.gridResInBits << 7 )
-            | ( mlt.bitDepth.x << 12 ) | ( mlt.bitDepth.y << 17 ) | ( mlt.bitDepth.z << 22 ),
-        mlt.lodError
+        ( mlt.offsetInPayload_4MB >> 2 ) | ( ( mlt.vtxCount - 1 ) << 21 ),
+        ( mlt.triCount - 1 ) | ( mlt.bitDepth.x << 7 ) | ( mlt.bitDepth.y << 12 ) | ( mlt.bitDepth.z << 17 )
+            | ( mlt.gridResInBits << 22 )
     };
     return pkdMlt;
 }
@@ -168,13 +164,11 @@ inline gpu_mlt HtUnpackGpuMeshlet( gpu_pkd_mlt pkdMlt )
     gpu_mlt mlt = {
         pkdMlt.aabbMin,
         pkdMlt.aabbMax,
-        ( pkdMlt._word0 & 0xFFFFF ) << 2,
-        ( ( pkdMlt._word0 >> 20 ) & 0x3F ) + 1,
+        ( pkdMlt._word0 & 0x1FFFFF ) << 2,
+        ( ( pkdMlt._word0 >> 21 ) & 0x3F ) + 1,
         ( pkdMlt._word1 & 0x7F ) + 1,
-        ( pkdMlt._word0 >> 26 ) + 1,
-        ( pkdMlt._word1 >> 7 ) & 0x1F,
-        pkd_u32x3( ( pkdMlt._word1 >> 12 ) & 0x1F, ( pkdMlt._word1 >> 17 ) & 0x1F, ( pkdMlt._word1 >> 22 ) & 0x1F ),
-        pkdMlt.lodError
+        ( pkdMlt._word1 >> 22 ) & 0x1F,
+        pkd_u32x3( ( pkdMlt._word1 >> 7 ) & 0x1F, ( pkdMlt._word1 >> 12 ) & 0x1F, ( pkdMlt._word1 >> 17 ) & 0x1F )
     };
     return mlt;
 }
@@ -199,7 +193,7 @@ u32x2 GPUMeshletComputeVtxStreamSizes( in gpu_meshlet mlt )
 }
 #endif
 
-STATIC_ASSERT( 36 == sizeof( gpu_pkd_mlt ), "Size mismatch!" );
+STATIC_ASSERT( 32 == sizeof( gpu_pkd_mlt ), "Size mismatch!" );
 
 struct dispatch_command
 {

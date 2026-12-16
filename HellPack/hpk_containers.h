@@ -87,37 +87,41 @@ static_assert( IsPowOf2( MAX_CELL_MAP_SLOTS ) );
 
 // NOTE: we default construct at the minuscule cost of virtual space bc we don't want to handle the case
 // when multiple threads need to use a slot that is not initialized
-struct hpk_cell_slot
+template<TRIVIAL_T T, u64 BYTES = 256 * MB>
+struct hpk_slot
 {
-    atomic_u64                          cellKey = ~0ull;
-    concurrent_virtual_array<raw_node>  nodes   = { 256 * MB };
+    atomic_u64                   key    = ~0ull;
+    concurrent_virtual_array<T>  elems  = { BYTES };
 };
 
 // NOTE: inspired by https://preshing.com/20130605/the-worlds-simplest-lock-free-hash-table/
-struct hpk_concurrent_cell_map
+template<TRIVIAL_T T, u64 ELEM_BYTES = 256 * MB, u64 NUM_SLOTS_MAP = MAX_CELL_MAP_SLOTS>
+struct hpk_concurrent_slot_map
 {
+    using slot_t = hpk_slot<T, ELEM_BYTES>;
     // NOTE: these are single use; once claimed we can't reclaim which is enough for our purposes
-    std::array<hpk_cell_slot, MAX_CELL_MAP_SLOTS> slots = {};
+    std::array<slot_t, NUM_SLOTS_MAP> slots = {};
 
-    concurrent_virtual_array<raw_node> *const GetOrClaimSlot( const u64 key )
+    // NOTE( cpp-rant ): apparently it doesn't let us return a *const properly
+    concurrent_virtual_array<T>& GetOrClaimSlot( const u64 key )
     {
         u64 hashed = PcgHash64( key );
         for( u64 slotsVisited = 0; slotsVisited < std::size( slots ); ++slotsVisited )
         {
             u64 slotIdx = ( hashed + slotsVisited ) & ( std::size( slots ) - 1 );
-            hpk_cell_slot& slot = slots[ slotIdx ];
+            slot_t& slot = slots[ slotIdx ];
 
-            u64 prevKey = SysAtomicRead64<sys_fence_t::NONE>( &slot.cellKey );
+            u64 prevKey = SysAtomicRead64<sys_fence_t::NONE>( &slot.key );
             if( ~0ull == prevKey )
             {
-                prevKey = SysAtomicCas64<sys_fence_t::NONE>( &slot.cellKey, key, ~0ull );
+                prevKey = SysAtomicCas64<sys_fence_t::NONE>( &slot.key, key, ~0ull );
             }
 
-            if( ( ~0ull == prevKey ) || ( key == prevKey ) ) return &slot.nodes;
+            if( ( ~0ull == prevKey ) || ( key == prevKey ) ) return slot.elems;
         }
 
-        HT_ASSERT( 0 && "CellMap is full" );
-        return nullptr;
+        HT_ASSERT( 0 && "SlotMap is full" );
+        //return nullptr;
     }
 };
 

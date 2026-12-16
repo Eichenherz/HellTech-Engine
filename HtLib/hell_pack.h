@@ -22,7 +22,7 @@ constexpr u64   MIN_GRID_CELL_DIM_IN_METERS = 128;
  *                                  HELL_PACK LAYOUT
  *---------------------------------------------------------------------------------------
  *  0th byte
- *  [ { All LOD0 }{ All LOD1 }{ All LOD2 }{ All LOD3 }...{ LOD_DESC }{ MESH_DESC }{ NODES }{ CELL_DESC } FOOTER ]
+ *  [ HEADER ... { SURF_N LODs[] }{ SURF_N+1 LODs[] }...{ LOD_DESC }{ SURF_DESC }{ NODES }{ CELL_DESC } ]
  *                                                                         A           |
  *  an LOD: [ gpu_meshlets ][ data/payload ]                               |____IDX____|
  */
@@ -40,32 +40,34 @@ HT_DEF_STRUCT_W_HASH( hpk_file_header,
     u64     firstNodeOffsetInBytes;
     u64     nodeCount;
 
-    u64     firstMeshDescOffsetInBytes;
-    u64     meshDescCount;
+    u64     firstSurfDescOffsetInBytes;
+    u64     surfDescCount;
 );
 
 HT_DEF_STRUCT_W_HASH( hpk_lod_desc,
-    u64 dataBeginInBytes;
-    u64 mltCount    : 17;
-    u64 payloadSize : 47;
+    u64 firstByteOffset_64GB    : 36;//    = 0;
+    u64 byteCountMltHeaders     : 28;//    = 0;
+    u64 byteCountPayload        : 28;//    = 0;
+    u64 byteCountCompressed     : 28;//    = 0;
+    u64 padding                 : 8; //    = 0;
 );
 
-HT_DEF_STRUCT_W_HASH( hpk_mesh_desc,
-    u64                         hashed      ;//= 0;
+HT_DEF_STRUCT_W_HASH( hpk_surf_desc,
+    std::array<hpk_lod_desc, 4> lods        ;//= 0;
+    u32                         numLODs     ;//= 0
     pkd_fp32x3                  aabbMin     ;//= {};
     pkd_fp32x3                  aabbMax     ;//= {};
-    pkd_fp32x4                  lodErrs     ;//= {};
-    std::array<hpk_lod_desc, 4> lods        ;//= 0;
+    pkd_fp32x3                  lod3Errs    ;//= {};
 );
 
 HT_DEF_STRUCT_W_HASH( hpk_cell_desc,
     u64     firstNodeIdx    ;//= 0;
     u64     nodeCount       ;//= 0;
-    i16x4   hiSecID         ;//= {};
+    i16x4   hiCellID        ;//= {};
     u32     padding         ;//= 0;
 );
 
 constexpr u64 HPK_FORMAT_VERSION    = hpk_file_header_LAYOUT_HASH;
-constexpr u64 HPK_CONTENT_VERSION   = hpk_lod_desc_LAYOUT_HASH ^ hpk_mesh_desc_LAYOUT_HASH ^ hpk_cell_desc_LAYOUT_HASH;
+constexpr u64 HPK_CONTENT_VERSION   = hpk_lod_desc_LAYOUT_HASH ^ hpk_surf_desc_LAYOUT_HASH ^ hpk_cell_desc_LAYOUT_HASH;
 
 #endif // !HELLTECH_HELL_PACK_H

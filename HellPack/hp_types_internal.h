@@ -10,6 +10,8 @@
 
 #include <ankerl/unordered_dense.h>
 
+#include "ht_renderer_types.h"
+
 using hpk_mesh_name = fixed_string<128>;
 
 enum class raw_mesh_topology_t : u32
@@ -151,5 +153,17 @@ inline i16x4 HpkBinToHierarchicalGridCell( float3 worldPos, float radius )
 
     return { cell.x, cell.y, cell.z, ( i16 ) gridMip };
 }
+
+// TODO: might need to add MORE stuff for instanced/animated
+struct hpk_surf_node
+{
+    static constexpr u64 NUM_LODS = MAX_LOD_LEVELS_COUNT;
+
+    trs_t   xform       = {};
+    float3  aabbMin     = {};
+    float3  aabbMax     = {};
+    float3  lod3Errors  = {}; // NOTE: lod0's err is always zero so we don't store it
+    inline_array<hpk_lod_desc, NUM_LODS> surfLODs = {};
+};
 
 #endif // !HELLTECH_HP_TYPES_INTERNAL_H

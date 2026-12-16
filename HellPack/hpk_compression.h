@@ -24,35 +24,37 @@ do {                                                                            
 
 constexpr u64   ZSTD_INTERNAL_COMPRESSION_LEVEL      = 3;
 
-inline ZSTD_CCtx* HpkMakeZSTDStaticContext( arena_t auto& arena )
+inline ZSTD_CCtx* HpkMakeZSTDStaticContext( arena_t auto& arena, u64 compressionLevel )
 {
-    u64        zstdSz   = ZSTD_estimateCCtxSize( ZSTD_INTERNAL_COMPRESSION_LEVEL );
+    u64        zstdSz   = ZSTD_estimateCCtxSize( ( i32 ) compressionLevel );
     ZSTD_CCtx* pZstdCtx = ZSTD_initStaticCCtx( arena.Alloc( zstdSz, 8 ), zstdSz );
     HT_ASSERT( pZstdCtx );
+    ZSTD_CHECK( ZSTD_CCtx_reset( pZstdCtx, ZSTD_reset_parameters ) );
+    ZSTD_CHECK( ZSTD_CCtx_setParameter( pZstdCtx, ZSTD_c_compressionLevel, compressionLevel ) );
     return pZstdCtx;
 }
 
-inline ZSTD_CStream* HpkMakeZSTDStreamingContext( arena_t auto& arena )
+inline ZSTD_CStream* HpkMakeZSTDStreamingContext( arena_t auto& arena, u64 compressionLevel )
 {
-    u64           zstdSz   = ZSTD_estimateCStreamSize( ZSTD_INTERNAL_COMPRESSION_LEVEL );
+    u64           zstdSz   = ZSTD_estimateCStreamSize( ( i32 ) compressionLevel );
     ZSTD_CStream* pZstdCtx = ZSTD_initStaticCStream( arena.Alloc( zstdSz, 8 ), zstdSz );
     HT_ASSERT( pZstdCtx );
-    ZSTD_CHECK( ZSTD_CCtx_setParameter( pZstdCtx, ZSTD_c_compressionLevel, ZSTD_INTERNAL_COMPRESSION_LEVEL ) );
+    ZSTD_CHECK( ZSTD_CCtx_reset( pZstdCtx, ZSTD_reset_parameters ) );
+    ZSTD_CHECK( ZSTD_CCtx_setParameter( pZstdCtx, ZSTD_c_compressionLevel, compressionLevel ) );
     return pZstdCtx;
 }
 
-inline std::span<u8> HpkZSTDCompressInMem(
+inline std::span<u8> HpkZSTDCompressInVrtArray(
     ZSTD_CCtx *const    pZstdCtx,
     std::span<const u8> rawView,
     virtual_array<u8>&  vrtArray
 ) {
     u64         compBound   = ZSTD_compressBound( std::size( rawView ) );
     std::span   copyMem     = vrtArray.append_range( std::views::repeat( ( u8 ) 0, ( i64 ) compBound ) );
-    u64         compSize    = ZSTD_compressCCtx( pZstdCtx, &copyMem[ 0 ], compBound, &rawView[ 0 ],
-        std::size( rawView ), ZSTD_INTERNAL_COMPRESSION_LEVEL );
+    u64         compSize    = ZSTD_compress2( pZstdCtx, &copyMem[ 0 ], compBound,
+        &rawView[ 0 ], std::size( rawView ) );
 
     ZSTD_CHECK( compSize );
-    HT_ASSERT( std::size( rawView ) > compSize );
 
     return copyMem.subspan( 0, compSize );
 }
