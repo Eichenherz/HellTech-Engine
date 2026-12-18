@@ -22,6 +22,9 @@ do {                                                                            
     }                                                                                   \
 } while( 0 )
 
+
+#include <libdeflate.h>
+
 constexpr u64   ZSTD_INTERNAL_COMPRESSION_LEVEL      = 3;
 
 inline ZSTD_CCtx* HpkMakeZSTDStaticContext( arena_t auto& arena, u64 compressionLevel )
@@ -59,7 +62,7 @@ inline std::span<u8> HpkZSTDCompressInVrtArray(
     return copyMem.subspan( 0, compSize );
 }
 
-inline std::span<u8> HpkZSTDDecompressInMem( std::span<const u8> compView, virtual_array<u8>& vrtArray )
+inline std::span<u8> HpkZSTDDecompressInVrtArray( std::span<const u8> compView, virtual_array<u8>& vrtArray )
 {
     u64         rawSize = ZSTD_getFrameContentSize( &compView[ 0 ], std::size( compView ) );
     std::span   rawMem  = vrtArray.append_range( std::views::repeat( ( u8 ) 0, ( i64 ) rawSize ) );
@@ -67,6 +70,15 @@ inline std::span<u8> HpkZSTDDecompressInMem( std::span<const u8> compView, virtu
     ZSTD_CHECK( ZSTD_decompress( &rawMem[ 0 ], rawSize, &compView[ 0 ], std::size( compView ) ) );
 
     return rawMem;
+}
+
+inline std::span<u8> HpkZSTDDecompressInMem( std::span<const u8> compView, std::span<u8> mem )
+{
+    u64 rawSize = ZSTD_getFrameContentSize( &compView[ 0 ], std::size( compView ) );
+    HT_ASSERT( std::size( mem ) >= rawSize );
+    ZSTD_CHECK( ZSTD_decompress( &mem[ 0 ], std::size( mem ), &compView[ 0 ], std::size( compView ) ) );
+
+    return mem.subspan( 0, rawSize );
 }
 
 inline u64 HpkZSTDCompressStream(
@@ -91,6 +103,48 @@ inline u64 HpkZSTDCompressStream(
     }
 
     return compSize;
+}
+
+inline libdeflate_gdeflate_compressor* HpkMakeGDeflateContext( u64 compressionLevel )
+{
+    libdeflate_gdeflate_compressor* pGDeflateCtx = libdeflate_alloc_gdeflate_compressor( ( i32 ) compressionLevel );
+    HT_ASSERT( pGDeflateCtx );
+    return pGDeflateCtx;
+}
+
+inline std::span<u8> HpkGDeflateCompressToVrtArray(
+    libdeflate_gdeflate_compressor* pGDeflateCtx,
+    std::span<const u8>             src,
+    virtual_array<u8>&              vrtArray
+) {
+    constexpr u64 GD_PAGE_SZ = 64 * KB;
+
+    u64 gDflPageCount       = 0;
+    u64 gDflBoundInBytes    = libdeflate_gdeflate_compress_bound( pGDeflateCtx, std::size( src ), &gDflPageCount );
+    u64 gDflPageNumBound    = gDflBoundInBytes / gDflPageCount;
+
+    u64 blobBoundInBytes    = gDflPageCount * sizeof( u32 ) + gDflBoundInBytes;
+
+    std::span<u8>  outBlob  = vrtArray.append_range( std::views::repeat( ( u8 ) 0, ( i64 ) blobBoundInBytes ) );
+
+    std::span<u32>  gdPages = { ( u32* ) &outBlob[ 0 ], gDflPageCount };
+    u8*             pOut    = &outBlob[ gDflPageCount * sizeof( u32 ) ];
+
+    for( auto[ srcPage, pageSz ]
+        : std::views::zip( std::views::chunk( src, ( i64 ) GD_PAGE_SZ ), gdPages ) )
+    {
+        libdeflate_gdeflate_out_page outPage = { pOut, gDflPageNumBound };
+
+        pageSz = ( u32 ) libdeflate_gdeflate_compress( pGDeflateCtx, &srcPage[ 0 ],
+            std::size( srcPage ), &outPage, 1 );
+        HT_ASSERT( pageSz );
+
+        pOut += pageSz;
+    }
+
+    vrtArray.shrink_by( blobBoundInBytes - ( pOut - &outBlob[ 0 ] ) );
+
+    return outBlob.subspan( 0, pOut - &outBlob[ 0 ] );
 }
 
 #endif //!HPK_COMPRESSION_H

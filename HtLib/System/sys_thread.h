@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef __HELLTECH_SYS_THREAD_H__
-#define __HELLTECH_SYS_THREAD_H__
+#ifndef HELLTECH_SYS_THREAD_H
+#define HELLTECH_SYS_THREAD_H
 
 #include <ht_core_types.h>
 
@@ -21,4 +21,4 @@ sys_thread  SysCreateThread( u64 stackSize, PfnSysThreadProc ThreadProc, void* p
 void        SysThreadSleep( u32 milliSecs );
 void        SysNameThread( u64 hThread, const wchar_t* name );
 
-#endif //!__HELLTECH_SYS_THREAD_H__
+#endif //!HELLTECH_SYS_THREAD_H

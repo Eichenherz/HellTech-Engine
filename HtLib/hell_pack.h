@@ -4,12 +4,8 @@
 #define HELLTECH_HELL_PACK_H
 
 #include <ht_core_types.h>
-#include <ht_gfx_types.h>
 #include <ht_hash.h>
 #include <ht_macros.h>
-
-
-#include <range_utils.h>
 
 constexpr u64   PLAYER_LOAD_RADIUS_IN_CELLS = 2;
 // NOTE:  x:   <-- 1 cell -- PLAYER RAD cells -- [ 1 cell ] -- PLAYER RAD cells -- 1 cell -- >

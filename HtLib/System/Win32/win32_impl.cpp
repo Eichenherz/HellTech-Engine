@@ -112,17 +112,6 @@ void* ht_os_virtual_alloc_mirrored( u64 mirrorSizeInBytes )
 // ---------------------------------------------------------------------------------------------------------------
 #include <System/sys_sync.h>
 // ---------------------------------------------------------------------------------------------------------------
-static_assert( sizeof( SRWLOCK ) == sizeof( void* ), "SRWLOCK storage size mismatch" );
-
-copyable_srwlock::copyable_srwlock()                             { *( SRWLOCK* )( &osLock ) = SRWLOCK_INIT; };
-copyable_srwlock::copyable_srwlock( const copyable_srwlock& )    { *( SRWLOCK* )( &osLock ) = SRWLOCK_INIT; }
-copyable_srwlock::copyable_srwlock( copyable_srwlock&& )         { *( SRWLOCK* )( &osLock ) = SRWLOCK_INIT; }
-
-copyable_srwlock& copyable_srwlock::operator=( const copyable_srwlock& ) { return *this; }
-copyable_srwlock& copyable_srwlock::operator=( copyable_srwlock&& )      { return *this; }
-
-void copyable_srwlock::Acquire() const { AcquireSRWLockExclusive( ( SRWLOCK* ) ( &osLock ) ); }
-void copyable_srwlock::Release() const { ReleaseSRWLockExclusive( ( SRWLOCK* ) ( &osLock ) ); }
 
 using win32_atomic64 = volatile __int64;
 

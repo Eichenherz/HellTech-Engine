@@ -619,7 +619,7 @@ vk_context VkMakeContext( uintptr_t hInst, uintptr_t hWnd, const vk_renderer_con
 		.descBindingSlots		= MOV( bindingSlots ),
 	    .descPendingUpdates     = borrowed_array{ ArenaNewArray<vk_descriptor_write>( *pPersistentArena, 1'000 ) },
 		.gfxQueue				= VkCreateQueue<vk_queue_t::GFX>( vkDevice.logical, vkDevice.gfxQueueFamIdx ),
-		.copyQueue				= VkCreateQueue<vk_queue_t::COPY>( vkDevice.logical, vkDevice.transferQueueFamIdx ),
+		.copyQueue				= VkCreateQueue<vk_queue_t::COMP>( vkDevice.logical, vkDevice.transferQueueFamIdx ),
 		.gpuFrameTimeline		= vk_timeline{
 		    .sema               = VkMakeSemaphore( vkDevice.logical, 0, "TimelineSema_GPUFrame" ),
 		    .submitsIssuedCount = 0
@@ -1009,8 +1009,8 @@ VkSemaphore vk_context::CreateBinarySemaphore() { return VkMakeSemaphore( device
 
 desc_hndl32 vk_context::AllocDescriptorIdx( const vk_descriptor_info& rscDescInfo )
 {
-    descUpdatesLock.Acquire();
-    defer{ descUpdatesLock.Release(); };
+    descUpdatesLock.lock();
+    defer{ descUpdatesLock.unlock(); };
 
 	vk_desc_binding_t bindingSlot = VkDescTypeToBinding( rscDescInfo.descriptorType );
 	HT_ASSERT( std::size( descBindingSlots ) > bindingSlot );
@@ -1023,8 +1023,8 @@ desc_hndl32 vk_context::AllocDescriptorIdx( const vk_descriptor_info& rscDescInf
 
 void vk_context::FlushPendingDescriptorUpdates()
 {
-    descUpdatesLock.Acquire();
-    defer{ descUpdatesLock.Release(); };
+    descUpdatesLock.lock();
+    defer{ descUpdatesLock.unlock(); };
 
 	if( !std::size( descPendingUpdates ) ) return;
 
@@ -1251,8 +1251,8 @@ u64 vk_context::QueueSubmit(
 ) {
     HT_ASSERT( cb.parentQueueId == queue.queueType );
 
-	queue.submitLock.Acquire();
-    defer{ queue.submitLock.Release(); };
+	queue.submitLock.lock();
+    defer{ queue.submitLock.unlock(); };
 
 	inline_array<VkSemaphoreSubmitInfo, 8> vecSignals = { std::from_range, signals };
 

@@ -66,16 +66,16 @@ constexpr u64 MAX_CBS_PER_QUEUE = 64;
 
 struct vk_queue
 {
-    using fixed_queue = fixed_ringbuff_w_lock<vk_cmd_pool, MAX_CBS_PER_QUEUE>;
+    using fixed_queue = fixed_lockful_ring<vk_cmd_pool, MAX_CBS_PER_QUEUE>;
 
-	copyable_srwlock    submitLock   = {}; // NOTE: as mandated by the vulkan spec
-	VkQueue				hndl         = nullptr;
-	VkSemaphore			timelineSema = nullptr;
-	u64			        submitCount  = 0;
-    fixed_queue         freeCbs      = {};
-    fixed_queue         pendingCbs   = {};
-    vk_queue_t          queueType    = vk_queue_t::COUNT;
-	u32					familyIdx    = ~0u;
+	atomic_lock submitLock   = {}; // NOTE: as mandated by the vulkan spec
+	VkQueue	    hndl         = nullptr;
+	VkSemaphore	timelineSema = nullptr;
+	u64         submitCount  = 0;
+    fixed_queue freeCbs      = {};
+    fixed_queue pendingCbs   = {};
+    vk_queue_t  queueType    = vk_queue_t::COUNT;
+	u32			familyIdx    = ~0u;
 };
 
 struct vk_desc_deletion
@@ -159,7 +159,7 @@ struct vk_context
 
 	std::array<vk_desc_binding, NUM_DESC>   descBindingSlots;
 	
-	copyable_srwlock                        descUpdatesLock; // TODO: use a concurrent queue
+	atomic_lock                             descUpdatesLock; // TODO: use a concurrent queue
 	borrowed_array<vk_descriptor_write>     descPendingUpdates;
 
 	vk_queue								gfxQueue;

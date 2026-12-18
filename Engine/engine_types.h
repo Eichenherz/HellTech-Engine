@@ -72,31 +72,28 @@ struct gpu_data
 #include <offsetAllocator.hpp>
 using offset_alloc_t = OffsetAllocator::Allocation;
 
-struct ht_lod_alloc
+using ht_lod_alloc_t = offset_alloc_t;
+
+
+struct ht_surf_alloc
 {
-    offset_alloc_t  meshlets;
-    offset_alloc_t  payload;
+    ht_lod_alloc_t    hLodAllocs[ MAX_LOD_LEVELS_COUNT ] = {};
 };
 
-struct ht_mesh_alloc
-{
-    ht_lod_alloc    hLodAllocs[ MAX_LOD_LEVELS_COUNT ] = {};
-};
+using HSURF32 = soa_slot_array<ht_surf_alloc, gpu_pkd_surface>::hndl_t;
 
-using HMESH32 = soa_slot_array<ht_mesh_alloc, gpu_mesh>::hndl_t;
-
-struct mesh_upload_req
+struct surf_upload_req
 {
-    hpk_mesh_desc   hpkMesh     = {};
+    hpk_surf_desc   hpSurf      = {};
     std::span<u8>   srcData     = {};
-    HMESH32         hGpuMesh    = {};
+    HSURF32         hGpuSurf    = {};
 };
 
 struct frame_data
 {
     std::span<const view_data>		views           = {};
     std::span<const gpu_instance>	instances       = {};
-    std::span<const HMESH32>        cpuMeshRefs     = {};
+    std::span<const HSURF32>        cpuSurfRefs     = {};
     float4x4						frustMatrix     = {};
     float							elapsedSeconds  = {};
     renderer_dbg_draw				dbgDrawFlags    = {};

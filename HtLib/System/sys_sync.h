@@ -1,34 +1,11 @@
 #pragma once
 
-#ifndef __SYS_SYNC_H__
-#define __SYS_SYNC_H__
+#ifndef HELLTECH_SYS_SYNC_H
+#define HELLTECH_SYS_SYNC_H
 
-#include "ht_core_types.h"
-
-#ifdef _MSC_VER
-
-#include <concurrencysal.h>
-
-#define ACQ_EXCL_LOCK _Acquires_exclusive_lock_( *this )
-#define REL_EXCL_LOCK _Releases_exclusive_lock_( *this )
-
-#endif
-
-// NOTE: we only allow it to be copyable SO we don't have to deal with TOO much bullshit in C++
-// TODO: see if we can make it NON copyable without breaking PODs and trivial types
-struct copyable_srwlock
-{
-    mutable void*       osLock;
-
-                        copyable_srwlock();
-                        copyable_srwlock( const copyable_srwlock& );
-                        copyable_srwlock( copyable_srwlock&& );
-    copyable_srwlock&   operator=( const copyable_srwlock& );
-    copyable_srwlock&   operator=( copyable_srwlock&& );
-
-    ACQ_EXCL_LOCK  void Acquire()   const;
-    REL_EXCL_LOCK  void Release() const;
-};
+#include <ht_core_types.h>
+#include <ht_utils.h>
+#include "sys_thread.h"
 
 enum sys_thread_signal : i64
 {
@@ -83,6 +60,21 @@ template<sys_fence_t BARRIER>
 void SysAtomicWrite64( atomic_u64* pAddr, u64 value );
 
 
+// NOTE: inspired by Fedor Pikus
+struct alignas( HT_CACHE_LINE_SZ ) atomic_lock
+{
+    atomic_u64 flag = {};
+
+    void lock()
+    {
+        while( SysAtomicRead64<sys_fence_t::NONE>( &flag )
+            || SysAtomicCas64<sys_fence_t::ACQ>( &flag, 1, 0 ) )
+        {
+            SysThreadSleep( 0 );
+        }
+    }
+    void unlock() { SysAtomicWrite64<sys_fence_t::REL>( &flag, 0 ); }
+};
 
 struct sys_semaphore
 {
@@ -96,5 +88,5 @@ static_assert( sizeof( sys_semaphore ) <= sizeof( u64 ) );
 u32 SysSemaphoreRelease( sys_semaphore sema, u32 releaseVal );
 void SysSemaphoreWait( sys_semaphore sema, u32 millisecs );
 
-#endif // !__SYS_SYNC_H__
+#endif // !SYS_SYNC_H
 

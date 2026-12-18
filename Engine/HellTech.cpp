@@ -182,35 +182,91 @@ struct alignas( HT_CACHE_LINE_SZ ) upload_job_payload
 	atomic_u64					    hUploadDoneSignal   = ~0ull; // NOTE: bc we check it against the timeline sema
 };
 
+
+struct batch_desc
+{
+    atomic_u64  hUploadDoneSignal       = ~0ull; // NOTE: bc we check it against the timeline sema
+    u64         enqueuedRequestsCount   = 0;
+};
+
+
+struct ht_batch_streamer
+{
+    static constexpr u64 N_SLOTS = 256;
+
+    io_queue<>      diskQueue           = {};
+
+    std::span<u8>   deviceDMABuff       = {};
+    alignas( HT_CACHE_LINE_SZ )
+    atomic_u64      writeCursor         = 0;
+    alignas( HT_CACHE_LINE_SZ )
+    atomic_u64      readCursor          = 0;
+
+    u64             submitted           = 0;
+    u64             completed           = 0;
+    batch_desc      batches[ N_SLOTS ]  = {};
+} *g_pHtBatchStreamer;
+
+std::span<u8> AllocMemFromRing( auto&& self, u64 allocSzBytes )
+{
+    u64 currWriteCursor = SysAtomicRead64<sys_fence_t::NONE>( &self.writeCursor );
+    for( ;; )
+    {
+        // NOTE: we only need to bother bc the deviceDMABuff will be vulkan mem extern which RenderDoc CANNOT handle
+        const u64 memOffset         = currWriteCursor & ( std::size( self.deviceDMABuff ) - 1 );
+        const u64 tailPadSzBytes    = ( ( memOffset + allocSzBytes ) > std::size( self.deviceDMABuff ) )
+            ? ( std::size( self.deviceDMABuff ) - memOffset ) : 0;
+
+        const u64 newWriteCursor = currWriteCursor + tailPadSzBytes + allocSzBytes;
+
+        const u64 currReadCursor = SysAtomicRead64<sys_fence_t::ACQ>( &self.readCursor );
+        if( ( newWriteCursor - currReadCursor ) > std::size( self.deviceDMABuff ) ) return {};
+
+        const u64 seenWriteCursor = SysAtomicCas64<sys_fence_t::NONE>(
+            &self.writeCursor, newWriteCursor, currWriteCursor );
+
+        if( seenWriteCursor == currWriteCursor )
+        {
+            return self.deviceDMABuff.subspan(
+                ( memOffset + tailPadSzBytes ) & ( std::size( self.deviceDMABuff ) - 1 ), allocSzBytes );
+        }
+
+        currWriteCursor = seenWriteCursor;
+    }
+}
+
+
+
 // Engine
 struct helltech final : helltech_interface
 {
-    virtual_camera                      mainActiveCam   = {};
-    virtual_camera                      debugCam        = {};
+    virtual_camera                          mainActiveCam   = {};
+    virtual_camera                          debugCam        = {};
 
-	im_gui_ctx							imGuiCtx		= {};
+	im_gui_ctx							    imGuiCtx		= {};
 
-	renderer_dbg_draw					rndDbgFlags		= {};
+	renderer_dbg_draw					    rndDbgFlags		= {};
 
-    void*                               diskAssetStore  = nullptr;
+    void*                                   diskAssetStore  = nullptr;
 
-	renderer_interface*                 pRenderer		= nullptr;
+	renderer_interface*                     pRenderer		= nullptr;
     // NOTE: these are hard capped, we don't care to grow free the mem OS will do it for us on program exit
-    borrowed_array<gpu_instance>		drawables		= {};
-	borrowed_array<upload_job_payload*> jobCache		= {};
+    borrowed_array<gpu_instance>		    drawables		= {};
+	borrowed_array<upload_job_payload*>     jobCache		= {};
 
-	borrowed_array<ht_timed_zone>		timedZones		= {};
-	borrowed_array<ht_pipeline_stats>	pipelinesStats	= {};
+	borrowed_array<ht_timed_zone>		    timedZones		= {};
+	borrowed_array<ht_pipeline_stats>	    pipelinesStats	= {};
 
-    std::span<hpk_sector_desc>          sectorsSpan     = {};
-    std::span<gpu_instance>             gpuInstSpan     = {};
-    std::span<hpk_mesh_desc>            meshDescSpan    = {};
+    std::span<hpk_cell_desc>                cellsSpan       = {};
+    std::span<gpu_instance>                 gpuInstSpan     = {};
+    std::span<hpk_surf_desc>                surfDescSpan    = {};
+    // NOTE: ideally we'd not want to pay for all surfaces;
+    // but this is simplest AND allows us to use BAKED node references
+    std::span<gpu_pkd_surface>              gpuPkdSurfaces  = {};
+    std::span<u32>                          surfRefCounts   = {};
 
-    std::span<HMESH32>                  cpuMeshRefs     = {};
-    std::span<u32>                      meshRefCounts   = {};
-
-	float								moveSpeed		= 1.2f;
-	float								mouseSensitivity = 0.002f;
+	float								    moveSpeed		= 1.2f;
+	float								    mouseSensitivity = 0.002f;
 
 
 	void Init( u64 hInst, u64 hWnd, u16 width, u16 height ) override;
@@ -239,8 +295,6 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
     diskAssetStore  = ht_os_create_file( assetFilePath, file_permission_t::READ, file_create_t::OPEN_IF_EXISTS,
         file_access_t::RAW_CONCURRENT );
 
-    g_pIOQueue      = ArenaMake<RAW_TYPE( g_pIOQueue )>( *pPersistentArena, diskAssetStore, 128 * MB );
-
     pRenderer->InitBackend( hInst, hWnd );
 
     drawables       = borrowed_array{ ArenaNewArray<gpu_instance>( *pGameArena, MAX_INSTANCES_IN_SCENE ) };
@@ -250,7 +304,7 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
     pipelinesStats  = borrowed_array{ ArenaNewArray<ht_pipeline_stats>( *pDebugArena, 64 ) };
 
 
-    std::span ioReadBuff = g_pVirtualAllocator->AllocVirtualBlock( 384 * MB, HtCurrentThreadIdx() );
+    std::span ioReadBuff = g_pVirtualAllocator->AllocVirtualBlock( 128 * MB, HtCurrentThreadIdx() );
     defer { g_pVirtualAllocator->FreeVirtualBlock( ioReadBuff ); };
 
     HT_ASSERT( IsAlignedToPot( ( u64 ) &ioReadBuff[ 0 ], RAW_DISK_SECTOR_ALIGNMENT ) );
@@ -269,10 +323,10 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
     //HT_ASSERT( HPK_CONTENT_VERSION == hpkHeader.contentVersion );
 
     // NOTE: this serves as a CPU dupe for our mesh refs;  u32 idxOfMeshDesc = meshRefs[ node.meshID ];
-    cpuMeshRefs = ArenaNewArray<HMESH32>( *pGameArena, hpkHeader.meshDescCount );
-    std::ranges::fill( cpuMeshRefs, HMESH32{} );
-    meshRefCounts = ArenaNewArray<u32>( *pGameArena, hpkHeader.meshDescCount );
-    std::ranges::fill( meshRefCounts, 0u );
+    gpuPkdSurfaces  = ArenaNewArray<gpu_pkd_surface>( *pGameArena, hpkHeader.surfDescCount );
+    std::ranges::fill( gpuPkdSurfaces, gpu_pkd_surface{} );
+    surfRefCounts   = ArenaNewArray<u32>( *pGameArena, hpkHeader.surfDescCount );
+    std::ranges::fill( surfRefCounts, 0u );
 
     auto LmbdReadHpkBuff = [ & ]<TRIVIAL_T T>( u64 dataOffset, u64 elemCount ) HT_LAMBDA_FORCEINLINE -> std::span<T>
     {
@@ -283,20 +337,25 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
         return out;
     };
 
-    sectorsSpan     = LmbdReadHpkBuff.operator()<hpk_sector_desc>( hpkHeader.firstSectorsOffsetInBytes, hpkHeader.sectorsCount );
+    cellsSpan       = LmbdReadHpkBuff.operator()<hpk_cell_desc>( hpkHeader.firstCellOffsetInBytes, hpkHeader.cellsCount );
     gpuInstSpan     = LmbdReadHpkBuff.operator()<gpu_instance>( hpkHeader.firstNodeOffsetInBytes, hpkHeader.nodeCount );
-    meshDescSpan    = LmbdReadHpkBuff.operator()<hpk_mesh_desc>( hpkHeader.firstMeshDescOffsetInBytes, hpkHeader.meshDescCount );
+    surfDescSpan    = LmbdReadHpkBuff.operator()<hpk_surf_desc>( hpkHeader.firstSurfDescOffsetInBytes, hpkHeader.surfDescCount );
+
+    g_pHtBatchStreamer = ArenaMake<ht_batch_streamer>( *pPersistentArena, ht_batch_streamer{
+        .diskQueue      = io_queue<>{ diskAssetStore, 128 * MB },
+        .deviceDMABuff  = pRenderer->GetDMABuffer()
+    } );
 }
 
 void helltech::UploadAssets( linear_arena& scratchpadArena )
 {
 	ht_mem_scope memScope = { scratchpadArena };
 
-    hpk_sector_desc mostBytesSec = *std::ranges::find_if( sectorsSpan, []( const auto& s ) {
-        return ht::all( i16x2{ 1, 1 } == s.secID );
+    hpk_cell_desc mostBytesCell = *std::ranges::find_if( cellsSpan, []( const auto& s ) {
+        return ht::all( i16x4{ 0,0,0,0 } == s.hiCellID );
     } );
 
-    std::span<const gpu_instance> nodes = gpuInstSpan.subspan( mostBytesSec.firstNodeIdx, mostBytesSec.nodeCount );
+    std::span<const gpu_instance> nodes = gpuInstSpan.subspan( mostBytesCell.firstNodeIdx, mostBytesCell.nodeCount );
 
     upload_job_payload*& pUploadJob = jobCache.push_back( ArenaNew<upload_job_payload>( *pPersistentArena ) );
 
@@ -306,44 +365,45 @@ void helltech::UploadAssets( linear_arena& scratchpadArena )
     {
         auto memScope = scoped_arena{ *arena };
 
-        auto meshUploads = borrowed_array{ ArenaNewArray<mesh_upload_req>( *arena, std::size( nodes ) ) };
+        auto surfUploads = borrowed_array{ ArenaNewArray<surf_upload_req>( *arena, std::size( nodes ) ) };
         for( const gpu_instance& node : nodes )
         {
-            // NOTE: might want to sync this one somehow
-            if( HMESH32{} != cpuMeshRefs[ node.meshIdx ] )
-            {
-                meshRefCounts[ node.meshIdx ]++;
-                continue;
-            }
+            // TODO: wanna to sync this somehow when we get more threads working on uploads
+            if( u32 refCount = surfRefCounts[ node.surfIdx ]++; refCount > 1 ) continue;
 
-            const hpk_mesh_desc& hpkMesh = meshDescSpan[ node.meshIdx ];
-            const hpk_lod_desc& hpkLodLevel = hpkMesh.lods[ hpkMesh.lods[ 1 ].mltCount ? 1 : 0 ];
+            const hpk_surf_desc& hpkSurf = surfDescSpan[ node.surfIdx ];
 
-            meshUploads.push_back( {
-                .hpkMesh    = meshDescSpan[ node.meshIdx ],
-                .srcData    = ioReadRes.srcData,
-                .hGpuMesh   = cpuMeshRefs[ node.meshIdx ] = pRenderer->AllocMeshSlot( hpkMesh )
-            } );
+            gpuPkdSurfaces[ node.surfIdx ] = {
+                .lod3Err = hpkSurf.lod3Errs,
+                .aabbMin = hpkSurf.aabbMin,
+                .aabbMax = hpkSurf.aabbMax,
+            };
 
-            io_queue_error ioErr = g_pIOQueue->TryEnqueue( hpkLodLevel.dataBeginInBytes,
-                sizeof( gpu_meshlet ) * hpkLodLevel.mltCount + hpkLodLevel.payloadSize,  );
-            //if( byte_range{} == ioErr )
-            //{
-            //    if( ~0ull == g_pIOQueue->Submit() )
-            //    {}
-            //    lodDataRange = g_pIOQueue->TryEnqueue( hpkLodLevel.dataBeginInBytes,
-            //        sizeof( gpu_meshlet ) * hpkLodLevel.mltCount + hpkLodLevel.payloadSize );
-            //}
 
-            HT_ASSERT( !ioErr );
+            const hpk_lod_desc& hpkLodLevel = hpkSurf.lods[ 0 ];
+
+            //u64 payloadRawSizeBytes = hpkLodLevel.byteCountMltHeaders + hpkLodLevel.byteCountPayload;
+            //std::span<u8> pMem = g_pVirtualAllocator->AllocVirtualBlock( payloadRawSizeBytes, HtCurrentThreadIdx() );
+            //io_queue_error ioErr = g_pIOQueue->TryEnqueue( hpkLodLevel.firstByteOffset_64GB,
+            //    hpkLodLevel.byteCountCompressed, pMem );
+
+            //HT_ASSERT( !ioErr );
+
+           //surfUploads.push_back( {
+           //    .hpkSurd    = surfDescSpan[ node.surfIdx ],
+           //    .srcData    = ioReadRes.srcData,
+           //    .hGpuSurf   = cpuSurfRefs[ node.surfIdx ] = pRenderer->AllocSurfSlot( hpkSurf )
+           //} );
+
+
         }
 
-        u64 currentBatchId = g_pIOQueue->Submit();
-        while( g_pIOQueue->TryDrainCompletions() <= currentBatchId )
-        {
-            _mm_pause();
-        }
-        pRenderer->UploadMeshes( &pJob->hUploadDoneSignal, meshUploads, diskAssetStore, *arena );
+        //u64 currentBatchId = g_pIOQueue->Submit();
+        //while( g_pIOQueue->TryDrainCompletions() <= currentBatchId )
+        //{
+        //    _mm_pause();
+        //}
+        //pRenderer->UploadMeshes( &pJob->hUploadDoneSignal, meshUploads, diskAssetStore, *arena );
     } );
 
 }
@@ -435,7 +495,7 @@ void helltech::RunLoop( double elapsedTime, bool isRunning, linear_arena& scratc
 	frame_data frameData = {
 		.views 			= views,
 		.instances 		= drawables,
-	    .cpuMeshRefs    = cpuMeshRefs,
+	    //.cpuSurfRefs    = cpuSurfRefs,
 		.frustMatrix	= frustumMat,
 		.elapsedSeconds = ( float ) elapsedTime,
 		.dbgDrawFlags	= rndDbgFlags

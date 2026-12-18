@@ -12,6 +12,9 @@ add_library(HellPack3rdParty STATIC
     3rdPartyTU.cpp
     3rdPartyTU2.cpp
     "${CMAKE_SOURCE_DIR}/3rdParty/ittapi/src/ittnotify/ittnotify_static.c"
+    "${CMAKE_SOURCE_DIR}/3rdParty/libdeflate/lib/deflate_compress.c"
+    "${CMAKE_SOURCE_DIR}/3rdParty/libdeflate/lib/gdeflate_compress.c"
+    "${CMAKE_SOURCE_DIR}/3rdParty/libdeflate/lib/utils.c"
 )
 set_target_properties(HellPack3rdParty PROPERTIES
     COMPILE_OPTIONS ""

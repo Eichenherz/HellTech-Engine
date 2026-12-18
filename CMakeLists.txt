@@ -75,6 +75,7 @@ target_include_directories(ThirdPartyIncludes INTERFACE
     ${THIRD_PARTY}/fb_zstd/lib
     ${THIRD_PARTY}/x86-simd-sort/src
     ${THIRD_PARTY}/ittapi/include
+    ${THIRD_PARTY}/libdeflate
     ${CMAKE_SOURCE_DIR}/3rdParty/glaze/include
 )
 # ============================================================================

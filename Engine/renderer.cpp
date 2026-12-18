@@ -1561,12 +1561,12 @@ struct fwd_pass
 
 struct virtual_frame
 {
-	VkSemaphore     canGetImgSema;
+	VkSemaphore     canGetImgSema   = {};
 
-	vk_buffer       viewData;
-	vk_buffer       gpuMeshRefs; // NOTE: this does the gpuMeshRefs[ node.meshId ] -----> meshDesc
-    vk_buffer       gpuMeshTable;
-	vk_buffer       gpuInstances;
+	vk_buffer       viewData        = {};
+	vk_buffer       gpuSurfRefs     = {}; // NOTE: this does the gpuMeshRefs[ node.surfId ] -----> surfDesc
+    vk_buffer       gpuSurfTable    = {};
+	vk_buffer       gpuInstances    = {};
 };
 
 static virtual_frame MakeVirtualFrame(
@@ -1585,21 +1585,21 @@ static virtual_frame MakeVirtualFrame(
 		.memProps	= buffer_mem_props::HOST_VISIBLE
 	} );
 
-    fixed_string<64> meshRefsName = { "Buff_VirtualFrame_MeshRefs{}", fifIdx };
+    fixed_string<64> meshRefsName = { "Buff_VirtualFrame_SurfRefs{}", fifIdx };
 
-	vk_buffer gpuMeshRefs = pVkCtx->CreateBuffer( {
+	vk_buffer gpuSurfRefs = pVkCtx->CreateBuffer( {
 		.name		= &meshRefsName[ 0 ],
 		.usageFlags	= buffer_usage::STORAGE | buffer_usage::BDA,
 		.szInBytes	= maxMeshes * sizeof( u32 ), // NOTE: should be plenty for any work size
 		.memProps	= buffer_mem_props::HOST_VISIBLE
 	} );
 
-    fixed_string<64> meshTableName = { "Buff_VirtualFrame_MeshTable{}", fifIdx };
+    fixed_string<64> meshTableName = { "Buff_VirtualFrame_SurfTable{}", fifIdx };
 
-    vk_buffer gpuMeshTable = pVkCtx->CreateBuffer( {
+    vk_buffer gpuSurfTable = pVkCtx->CreateBuffer( {
         .name		= &meshTableName[ 0 ],
         .usageFlags	= buffer_usage::STORAGE | buffer_usage::BDA,
-        .szInBytes	= maxLiveMeshes * sizeof( gpu_mesh ),
+        .szInBytes	= maxLiveMeshes * sizeof( gpu_pkd_surface ),
         .memProps	= buffer_mem_props::HOST_VISIBLE
     } );
 
@@ -1615,8 +1615,8 @@ static virtual_frame MakeVirtualFrame(
 	return {
 		.canGetImgSema		= pVkCtx->CreateBinarySemaphore(),
 		.viewData			= viewData,
-	    .gpuMeshRefs        = gpuMeshRefs,
-	    .gpuMeshTable       = gpuMeshTable,
+	    .gpuSurfRefs        = gpuSurfRefs,
+	    .gpuSurfTable       = gpuSurfTable,
 		.gpuInstances		= gpuInstances
 	};
 }
@@ -1637,8 +1637,6 @@ struct renderer_context final : renderer_interface
 	debug_draw_passes						        dbgPass;
 	vbuffer_pass							        vBuffPass;
 	fwd_pass								        fwdPass;
-
-	soa_slot_array<ht_mesh_alloc, gpu_mesh>         meshTable;
 
 	std::array<virtual_frame, MAX_FIF>	            vrtFrames;
 
@@ -1679,17 +1677,19 @@ struct renderer_context final : renderer_interface
 	    return VkGetTimelineSemaValue( pVkCtx->device, pVkCtx->copyQueue.timelineSema ) >=
 	        SysAtomicRead64<sys_fence_t::ACQ>( hJobDoneSignal );
 	}
-	HMESH32         AllocMeshSlot( const hpk_mesh_desc& hpkMesh ) override;
-	void            UploadMeshes( atomic_u64* hJobDoneSignal, std::span<const mesh_upload_req> meshAssets,
+	HSURF32         AllocSurfSlot( const hpk_surf_desc& hpkSurf ) override;
+	void            UploadMeshes( atomic_u64* hJobDoneSignal, std::span<const surf_upload_req> meshAssets,
 	                                void* diskAssetStore, linear_arena& arena ) override;
 
 	void            HostFrames( const frame_data& frameData, linear_arena& scratchArena, gpu_data& gpuData ) override;
 
+    std::span<u8>   GetDMABuffer() override { return HostView( ownedStagingBuff ); }
+
 	u32             UpdateSceneData( virtual_frame& thisVFrame, const frame_data& frameData )
     {
 	    std::ranges::copy( frameData.views, ( view_data* ) thisVFrame.viewData.hostVisible );
-	    std::ranges::copy( meshTable.get<gpu_mesh>(), ( gpu_mesh* ) thisVFrame.gpuMeshTable.hostVisible );
-	    std::ranges::copy( frameData.cpuMeshRefs, ( HMESH32* ) thisVFrame.gpuMeshRefs.hostVisible );
+	    //std::ranges::copy( surfTable.get<gpu_pkd_surface>(), ( gpu_pkd_surface* ) thisVFrame.gpuSurfTable.hostVisible );
+	    std::ranges::copy( frameData.cpuSurfRefs, ( HSURF32* ) thisVFrame.gpuSurfRefs.hostVisible );
 	    std::ranges::copy( frameData.instances, ( gpu_instance* ) thisVFrame.gpuInstances.hostVisible );
 
 	    return /* numValidInstances */ ( u32 ) std::size( frameData.instances );
@@ -1745,13 +1745,10 @@ void renderer_context::InitBackend( u64 hInst, u64 hWnd )
 	fwdPass.Init( config.DEPTH_FORMAT, config.desiredColorFormat );
 	imguiPass.Init( pVkCtx->scConfig.format );
 
-    meshTable = decltype( meshTable ){ *pGameArena, MAX_MESHES_IN_SCENE };
-    static_assert( HMESH32::MAX_IDX > MAX_MESHES_IN_SCENE );
-
 
 	ownedStagingBuff = pVkCtx->CreateBuffer( {
 		.name		    = "OwnedStagingBuff",
-		.usageFlags	    = buffer_usage::XFER_SRC,
+		.usageFlags	    = buffer_usage::XFER_SRC | buffer_usage::BDA,
 		.szInBytes	    = 128 * MB,
 		.memProps	    = buffer_mem_props::STAGING
 	} );
@@ -1802,12 +1799,13 @@ void renderer_context::InitBackend( u64 hInst, u64 hWnd )
 	}
 }
 
-HMESH32 renderer_context::AllocMeshSlot( const hpk_mesh_desc& hpkMesh )
+HSURF32 renderer_context::AllocSurfSlot( const hpk_surf_desc& hpkSurf )
 {
-    const u64 lodIdx = hpkMesh.lods[ 1 ].mltCount ? 1 : 0;
-    const hpk_lod_desc& hpkLodLevel = hpkMesh.lods[ lodIdx ];
+    /*
+    const u64 lodIdx = 0;
+    const hpk_lod_desc& hpkLodLevel = hpkSurf.lods[ lodIdx ];
 
-    ht_lod_alloc lodAllocs[ MAX_LOD_LEVELS_COUNT ] = {};
+    ht_lod_alloc_t lodAllocs[ MAX_LOD_LEVELS_COUNT ] = {};
     std::memset( lodAllocs, 0, BYTE_COUNT( lodAllocs ) );
     lodAllocs[ lodIdx ] = {
         .meshlets   = meshletAllocator.Alloc( ( u32 ) ( hpkLodLevel.mltCount * sizeof( gpu_meshlet ) ) ),
@@ -1821,35 +1819,39 @@ HMESH32 renderer_context::AllocMeshSlot( const hpk_mesh_desc& hpkMesh )
         .hLodAllocs = { lodAllocs[ 0 ], lodAllocs[ 1 ], lodAllocs[ 2 ], lodAllocs[ 3 ] }
     };
 
-    gpu_mesh meshWLODs = {
-        .lod4Err    = hpkMesh.lodErrs,
-        .aabbMin    = hpkMesh.aabbMin,
-        .aabbMax    = hpkMesh.aabbMax,
-        .lods       = {
-            gpu_mesh_lod{
-                .payloadStartInBytes    = meshAlloc.hLodAllocs[ 0 ].payload.offset,
-                .firstMlt               = meshAlloc.hLodAllocs[ 0 ].meshlets.offset / ( u32 ) sizeof( gpu_meshlet ),
-                .mltCount               = ( 0 == lodIdx ) ? ( u32 ) hpkLodLevel.mltCount : 0u
-            },
-            gpu_mesh_lod{
-                .payloadStartInBytes    = meshAlloc.hLodAllocs[ 1 ].payload.offset,
-                .firstMlt               = meshAlloc.hLodAllocs[ 1 ].meshlets.offset / ( u32 ) sizeof( gpu_meshlet ),
-                .mltCount               = ( 1 == lodIdx ) ? ( u32 ) hpkLodLevel.mltCount : 0u
-            },
-            gpu_mesh_lod{},
-            gpu_mesh_lod{}
-        }
+    gpu_pkd_surface pkdSurf = {
+        .lod3Err    = hpkSurf.lod3Errs,
+        .aabbMin    = hpkSurf.aabbMin,
+        .aabbMax    = hpkSurf.aabbMax,
+
     };
-	return meshTable.push_entry( meshAlloc, meshWLODs );
+
+    .lods       = {
+        gpu_mesh_lod{
+            .payloadStartInBytes    = meshAlloc.hLodAllocs[ 0 ].payload.offset,
+            .firstMlt               = meshAlloc.hLodAllocs[ 0 ].meshlets.offset / ( u32 ) sizeof( gpu_meshlet ),
+            .mltCount               = ( 0 == lodIdx ) ? ( u32 ) hpkLodLevel.mltCount : 0u
+        },
+        gpu_mesh_lod{
+            .payloadStartInBytes    = meshAlloc.hLodAllocs[ 1 ].payload.offset,
+            .firstMlt               = meshAlloc.hLodAllocs[ 1 ].meshlets.offset / ( u32 ) sizeof( gpu_meshlet ),
+            .mltCount               = ( 1 == lodIdx ) ? ( u32 ) hpkLodLevel.mltCount : 0u
+        },
+        gpu_mesh_lod{},
+        gpu_mesh_lod{}
+    }
+    */
+	return {}; //surfTable.push_entry( meshAlloc, pkdSurf );
 }
 
 // NOTE: we are keeping all baked stuff relative so now, when uploading, we assign new offsets at the lod level
 void renderer_context::UploadMeshes(
 	atomic_u64*					        hJobDoneSignal,
-	std::span<const mesh_upload_req>	meshUploadReqs,
+	std::span<const surf_upload_req>	meshUploadReqs,
 	void*                               diskAssetStore,
 	linear_arena&						arena
 ) {
+    /*
 	auto    tempArena       = scoped_arena{ arena };
 
     auto    stagingBuff     = borrowed_array{ HostView( ownedStagingBuff ) };
@@ -1860,9 +1862,9 @@ void renderer_context::UploadMeshes(
 
 	for( const mesh_upload_req& meshUpload : meshUploadReqs )
 	{
-	    const u64 lodIdx = meshUpload.hpkMesh.lods[ 1 ].mltCount ? 1 : 0;
+	    const u64 lodIdx = meshUpload.hpSurf.lods[ 1 ].mltCount ? 1 : 0;
 	    const ht_lod_alloc& hLodAlloc = meshTable.get<ht_mesh_alloc>( meshUpload.hGpuMesh ).hLodAllocs[ lodIdx ];
-	    const hpk_lod_desc& hpkLod = meshUpload.hpkMesh.lods[ lodIdx ];
+	    const hpk_lod_desc& hpkLod = meshUpload.hpSurf.lods[ lodIdx ];
 	    u64 mltSzInBytes = hpkLod.mltCount * sizeof( gpu_meshlet );
 
 	    u64 mltStagingOffset = std::size( stagingBuff );
@@ -1885,6 +1887,7 @@ void renderer_context::UploadMeshes(
 	copyCmdBuff.CmdEndCmdBuffer();
 
 	SysAtomicWrite64<sys_fence_t::REL>( hJobDoneSignal, pVkCtx->QueueSubmit( pVkCtx->copyQueue, copyCmdBuff ) );
+	*/
 }
 
 void renderer_context::HostFrames( const frame_data& frameData, linear_arena& scratchArena, gpu_data& gpuData )
@@ -1948,8 +1951,8 @@ void renderer_context::HostFrames( const frame_data& frameData, linear_arena& sc
     refGlobalData = {
         .mltAddr		= megaGpuMeshletBuff.devicePointer,
         .pldAddr		= megaGpuPayloadBuff.devicePointer,
-        .meshDescAddr   = thisVFrame.gpuMeshTable.devicePointer,
-        .meshRefAddr    = thisVFrame.gpuMeshRefs.devicePointer,
+        .meshDescAddr   = thisVFrame.gpuSurfTable.devicePointer,
+        .meshRefAddr    = thisVFrame.gpuSurfRefs.devicePointer,
         .instAddr       = thisVFrame.gpuInstances.devicePointer,
         .viewsAddr      = thisVFrame.viewData.devicePointer,
         //.lodRequestsAddr =

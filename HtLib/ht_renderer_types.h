@@ -51,7 +51,7 @@ struct gpu_instance
 {
 	float4x3	toWorld;
 	pkd_fp32x3	scale;
-	u32			meshIdx;
+	u32			surfIdx;
 };
 
 STATIC_ASSERT( 64 == sizeof( gpu_instance ), "Size mismatch!" );
@@ -63,17 +63,8 @@ CONSTEXPR u64 MAX_MESHLETS_PER_MESH = ~u16( 0 );
 
 struct gpu_surf_lod
 {
-    u32 payloadFirstByte; // NOTE: 4 GBs of geometry is plenty i guess
-    u32 firstMlt_MLtCount;
-};
-
-// TODO: we should prolly just use the hell_pack for this stuff and enforce it as a format basically ?
-struct gpu_mesh
-{
-    pkd_fp32x3	    aabbMin;
-    pkd_fp32x3	    aabbMax;
-    pkd_fp32x3	    lod4Err; // NOTE: monotonically increasing x -> w; we never store x BC it is 0
-    gpu_surf_lod    lods[ MAX_LOD_LEVELS_COUNT ];
+    u32 firstByteOffset_4GB; // NOTE: 4 GBs of geometry is plenty i guess
+    u32 byteCountMltHeaders; // NOTE: the data the mlts point to is relative to the above field
 };
 
 struct gpu_pkd_surface
@@ -82,12 +73,7 @@ struct gpu_pkd_surface
     pkd_fp32x3	    aabbMin; // NOTE: we only quantize the meshlet aabbs bc they're the main "draw primitive"
     pkd_fp32x3	    aabbMax;
 
-    u32             lod0_pldFirstByte;
-    u32             lod1_pldFirstByte;
-    u32             lod01_firstMlt_MltCount;
-    u32             lod2_pldFirstByte;
-    u32             lod3_pldFirstByte;
-    u32             lod23_firstMlt_MltCount;
+    gpu_surf_lod    lods[ MAX_LOD_LEVELS_COUNT ];
 };
 
 #ifndef __cplusplus

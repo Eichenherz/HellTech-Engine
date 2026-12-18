@@ -84,11 +84,6 @@ struct hpk_file_buffer
     void RewindTo( u64 newCursorPosInBytes ) { cursor = newCursorPosInBytes; }
 };
 
-inline void HpkFileBufferClose( hpk_file_buffer& fileBuff )
-{
-    if( 0 == fileBuff.cursor ) { ht_delete_file_by_handle( fileBuff.hFile ); }
-    ht_os_close_file( fileBuff.hFile );
-}
 
 struct hpk_ctx
 {
@@ -566,8 +561,9 @@ static void HpkSurfaceLODChainAndQuantizationParallelJob( std::span<const sys_pa
     virtual_arena&      tmpArena        = g_ThreadArenas[ 1 ];
     virtual_arena&      meshoptArena    = g_ThreadArenas[ 2 ];
 
-    ZSTD_CCtx *const    pThreadZstdCtx  = HpkMakeZSTDStaticContext( g_ThreadArenas[ 2 ], 8 );
-    auto                zstdScratchBuff = virtual_array<u8>{{ 128 * MB }};
+    libdeflate_gdeflate_compressor* pGDeflateCtx = HpkMakeGDeflateContext( 8 );
+    //ZSTD_CCtx *const    pThreadZstdCtx  = HpkMakeZSTDStaticContext( g_ThreadArenas[ 2 ], 8 );
+    auto                compScratchBuff = virtual_array<u8>{{ 128 * MB }};
 
     auto                cellStorage     = virtual_array<u8>{{ 512 * MB }};
 
@@ -579,6 +575,7 @@ static void HpkSurfaceLODChainAndQuantizationParallelJob( std::span<const sys_pa
         }
 
         ht_os_virtual_release( cellStorage.arena.mem );
+        ht_os_virtual_release( compScratchBuff.arena.mem );
     };
 
     for( ;; )
@@ -605,7 +602,7 @@ static void HpkSurfaceLODChainAndQuantizationParallelJob( std::span<const sys_pa
         std::memcpy( &surfChunks[ 0 ], &rawCellFileBytes[ 0 ] + cellFileHdr.surfFirstByte, BYTE_COUNT( surfChunks ) );
 
         std::span zstdData      = rawCellFileBytes.subspan( cellFileHdr.surfFirstByte + BYTE_COUNT( surfChunks ) );
-        std::span rawCellData   = HpkZSTDDecompressInMem( zstdData, cellStorage );
+        std::span rawCellData   = HpkZSTDDecompressInVrtArray( zstdData, cellStorage );
 
         i16x4   cellID          = cellFileHdr.id;
         float   cellScale       = float( MIN_GRID_CELL_DIM_IN_METERS << cellID.w );
@@ -651,8 +648,9 @@ static void HpkSurfaceLODChainAndQuantizationParallelJob( std::span<const sys_pa
 
                 auto lodPayload     = std::span{ ( u8* )( &quantLODMlts.meshlets[ 0 ] ),
                     BYTE_COUNT( quantLODMlts.meshlets ) + BYTE_COUNT( quantLODMlts.payload ) };
-                zstdScratchBuff.clear();
-                std::span<u8> compressedOut = HpkZSTDCompressInVrtArray( pThreadZstdCtx, lodPayload, zstdScratchBuff );
+                compScratchBuff.clear();
+                //std::span<u8> compressedOut = HpkZSTDCompressInVrtArray( pThreadZstdCtx, lodPayload, zstdScratchBuff );
+                std::span<u8> compressedOut = HpkGDeflateCompressToVrtArray( pGDeflateCtx, lodPayload, compScratchBuff );
 
                 surfLODs.push_back( {
                     .firstByteOffset_64GB   = cellFileBuff.AppendBytesBlocking( compressedOut ),
@@ -745,6 +743,10 @@ i32 main( i32 argc, char** argv  )
 
     // NOTE: this is global but our hook call thread local data, so safe
     meshopt_setAllocator(
+        []( size_t szInBytes ) -> void* { return g_ThreadArenas[ 2 ].Alloc( szInBytes, 16 ); },
+        []( void* ) {}
+    );
+    libdeflate_set_memory_allocator(
         []( size_t szInBytes ) -> void* { return g_ThreadArenas[ 2 ].Alloc( szInBytes, 16 ); },
         []( void* ) {}
     );
@@ -854,7 +856,7 @@ i32 main( i32 argc, char** argv  )
             renderNodes.push_back( {
                 .toWorld    = ( float4x3 ) surfNode.xform,
                 .scale      = surfNode.xform.s,
-                .meshIdx    = ( u32 )( std::size( renderSurfs ) + si )
+                .surfIdx    = ( u32 )( std::size( renderSurfs ) + si )
             } );
         }
 

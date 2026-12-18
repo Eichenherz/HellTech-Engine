@@ -4,8 +4,8 @@
 #define HELLTECH_ENGINE_PLATFORM_API_H
 
 #include <ht_core_types.h>
-
-#include "ht_io_queue.h"
+#include <ht_utils.h>
+#include <ht_io_queue.h>
 
 //////////////////////////////////////
 // PLATFORM -> ENGINE
@@ -21,6 +21,7 @@ struct sys_semaphore;
 
 #include <bitset>
 #include <array>
+
 
 // TODO: maybe make ht_engine_systems.h ?
 #include <ht_ring_buffer.h>
@@ -95,14 +96,14 @@ struct ht_job_t
 struct job_system_ctx
 {
     sys_semaphore		        sema;
-    ringbuff_w_lock<ht_job_t>   queue;
+    lockful_ring<ht_job_t>   queue;
 
     job_system_ctx();
 
     void SubmitJob( ht_job_t job );
 };
 
-struct alignas( 64 ) thread_ctx
+struct alignas( HT_CACHE_LINE_SZ ) thread_ctx
 {
     // NOTE: bc we might need to deinterleave the allocs sometimes
     // NOTE: saw this one in RADDebugger
@@ -126,9 +127,10 @@ struct renderer_interface
 {
     virtual void		    InitBackend( u64 hInst, u64 hWnd ) = 0;
     virtual bool            PollJobCompletion( atomic_u64* hJobDoneSignal ) = 0;
-    virtual HMESH32         AllocMeshSlot( const hpk_mesh_desc& hpkMesh ) = 0;
-    virtual void		    UploadMeshes( atomic_u64*, std::span<const mesh_upload_req>, void*, linear_arena& ) = 0;
+    virtual HSURF32         AllocSurfSlot( const hpk_surf_desc& ) = 0;
+    virtual void		    UploadMeshes( atomic_u64*, std::span<const surf_upload_req>, void*, linear_arena& ) = 0;
     virtual void		    HostFrames( const frame_data&, linear_arena&, gpu_data& ) = 0;
+    virtual std::span<u8>   GetDMABuffer() = 0;
 };
 
 renderer_interface* MakeRenderer( linear_arena& );
