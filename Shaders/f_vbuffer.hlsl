@@ -9,6 +9,6 @@ vbuffer_params pushBlock;
 [shader("pixel")]
 u32x2 VBufferPsMain( in vbuffer_vs_out vsOut, in u32 primId : SV_PrimitiveID ) : SV_Target0
 {
-    vbuffer_pixel pixel = { vsOut.globalMltIdx, primId, vsOut.globalInstIdx, vsOut.lodIdx };
+    vbuffer_pixel pixel = { vsOut.localMltIdx, primId, vsOut.globalInstIdx, vsOut.lodIdx };
     return VBufferPackPixel( pixel );
 }

@@ -101,15 +101,31 @@ static hpk_ctx* g_pHpkCtx = nullptr;
 constexpr bool validatePosEncoding      = true;
 constexpr bool validateNormalEncoding   = true;
 
-// NOTE: these are contiguous
-struct hpk_quant_mlts
+// TODO: ideally i'd just call smth like __decl( no_asan ) on some func or smth
+// but i'm not aware of any such behaviour
+struct no_asan_arena
 {
-    std::span<gpu_pkd_mlt>  meshlets;
-    std::span<u8>			payload;
+    virtual_arena&  arena;
+    u8*             mem;
+
+    no_asan_arena( virtual_arena& a ) : arena{ a }, mem{ a.mem } {}
+
+    u64     Mark() const { return arena.Mark(); }
+    u64     RewindBy( u64 bytes ) { return arena.RewindBy( bytes ); }
+    void*   Alloc( u64 szInBytes, u64 alignment )
+    {
+        void* pMemAlloc = arena.Alloc( szInBytes, alignment );
+        arena.offsetInBytes -= HT_ASAN_BORDER;
+        return pMemAlloc;
+    }
+    u64     TryStretchAlloc( std::span<u8> alloc, u64 stretchInBytes )
+    {
+        return arena.TryStretchAlloc( alloc, stretchInBytes );
+    }
 };
 
-static hpk_quant_mlts HpkQuantizeMeshletsPerSurface(
-    std::span<const hpk_meshlet>    meshlets,
+static auto HpkPackAndQuantizeMeshletsPerSurface(
+    std::span<const hpk_meshlet>    inMlts,
     u32                             parentGridResInBits,
     virtual_arena&                  arena
 ) {
@@ -118,42 +134,46 @@ static hpk_quant_mlts HpkQuantizeMeshletsPerSurface(
     constexpr u64 idxBuffBound  = MLT_MAX_INDEX * LODS_PER_MESHLET;
     constexpr u64 payloadBound  = vtxPosBound + vtxAttrBound + idxBuffBound;
 
-    auto gpuMlts = borrowed_array{ ArenaNewArray<gpu_pkd_mlt>( arena, std::size( meshlets ) ) };
-    auto gpuPld = borrowed_array{ ArenaNewArray<u8>( arena, payloadBound * std::size( meshlets ) ) };
+    static_assert( sizeof( u32 ) == alignof( gpu_pkd_mlt ) );
 
-	for( const hpk_meshlet& m : meshlets )
+    HT_ASSERT( std::size( inMlts ) );
+
+    auto contigArena = no_asan_arena{ arena };
+    // NOTE: we don't need a borrowed_array here bc in : out is 1 : 1
+    auto gpuMlts = std::span{ ArenaNewArray<gpu_pkd_mlt>( contigArena, std::size( inMlts ) ) };
+    auto gpuPld = borrowed_array{ ArenaNewArray<u8>( contigArena, payloadBound * std::size( inMlts ) ) };
+
+    u64 mltHeadersNumBytes  = BYTE_COUNT( gpuMlts );
+
+	for( auto[ hpkMlt, gpuMlt ] : std::views::zip( inMlts, gpuMlts ) )
 	{
-	    HT_ASSERT( std::size( m.pos ) == std::size( m.norm ) );
+	    HT_ASSERT( std::size( hpkMlt.pos ) == std::size( hpkMlt.norm ) );
 
-		auto[ aabbMin, aabbMax ] = ComputeAabb( m.pos );
-        // NOTE: skip meshlets that collapse to a point
-	    if( ht::all( float3{} == ( aabbMax - aabbMin ) ) ) continue;
+		auto[ aabbMin, aabbMax ] = ComputeAabb( hpkMlt.pos );
+        // NOTE: we should not get meshlets that collapse to a point at this stage
+	    HT_ASSERT( ht::any( float3{} != ( aabbMax - aabbMin ) ) );
 
 		hpk_quantized_grid mltEncodingGrid = HpkMakeQuantizedGrid( aabbMin, aabbMax, parentGridResInBits );
 
 	    // header
 	    HT_ASSERT( IsAlignedToPot( std::size( gpuPld ), sizeof( u32 ) ) );
 	    gpu_mlt rawGpuMlt = {
-	        .aabbMin                = ( pkd_fp32x3 ) mltEncodingGrid.quantAabbMin,
-	        .aabbMax                = ( pkd_fp32x3 ) mltEncodingGrid.quantAabbMax,
-	        .offsetInPayload_4MB    = ( u32 ) std::size( gpuPld ),
-	        .vtxCount               = ( u32 ) std::size( m.pos ),
-	        .triCount               = ( u32 ) std::size( m.indices ) / 3,
-	        .gridResInBits          = mltEncodingGrid.gridResInBits,
-	        .bitDepth               = pkd_u32x3{
-	                                    mltEncodingGrid.bitDepthPerAxis.x,
-	                                    mltEncodingGrid.bitDepthPerAxis.y,
-	                                    mltEncodingGrid.bitDepthPerAxis.z
-	                                },
+	        .aabbMin            = ( pkd_fp32x3 ) mltEncodingGrid.quantAabbMin,
+	        .aabbMax            = ( pkd_fp32x3 ) mltEncodingGrid.quantAabbMax,
+	        .offsetInBlob_8MB   = ( u32 ) ( mltHeadersNumBytes + std::size( gpuPld ) ),
+	        .vtxCount           = ( u32 ) std::size( hpkMlt.pos ),
+	        .triCount           = ( u32 ) std::size( hpkMlt.indices ) / 3,
+	        .gridResInBits      = mltEncodingGrid.gridResInBits,
+	        .bitDepth           = ( pkd_u32x3 ) mltEncodingGrid.bitDepthPerAxis
 	    };
 
-	    gpuMlts.push_back( HtPackGpuMeshlet( rawGpuMlt ) );
+	    gpuMlt = HtPackGpuMeshlet( rawGpuMlt );
 
 	    // payload
 	    u64 posBitstreamBackingMem[ vtxPosBound ] = {};
 	    auto posBuff = bit_stream{{ posBitstreamBackingMem }};
 
-		for( pkd_fp32x3 p : m.pos )
+		for( pkd_fp32x3 p : hpkMlt.pos )
 		{
 			u32x3 enc = HpkEncodeMltVertexPosition( mltEncodingGrid, p );
 
@@ -165,7 +185,7 @@ static hpk_quant_mlts HpkQuantizeMeshletsPerSurface(
 		}
 
 	    inline_array<oct16x2, vtxAttrBound> vtxNormals = {};
-	    for( pkd_fp32x3 n : m.norm )
+	    for( pkd_fp32x3 n : hpkMlt.norm )
 	    {
 	        float2  octN        = EncodeOctaNormal( n );
 	        oct16x2 encNormal   = SnormBits<16>( octN.x ) | ( SnormBits<16>( octN.y ) << 16 );
@@ -178,8 +198,8 @@ static hpk_quant_mlts HpkQuantizeMeshletsPerSurface(
 	    u64 idxBitstreamBackingMem[ idxBuffBound ] = {};
 	    auto idxBuff = bit_stream{{ idxBitstreamBackingMem }};
 
-	    u32 idxBitDepth = ( u32 ) std::bit_width( std::size( m.pos ) - 1 );
-	    for( u8 idx : m.indices )
+	    u32 idxBitDepth = ( u32 ) std::bit_width( std::size( hpkMlt.pos ) - 1 );
+	    for( u8 idx : hpkMlt.indices )
 	    {
 	        idxBuff.AppendBits( idx, idxBitDepth );
 	    }
@@ -198,9 +218,10 @@ static hpk_quant_mlts HpkQuantizeMeshletsPerSurface(
 	    gpuPld.resize( FwdAlignPot( std::size( gpuPld ), sizeof( u32 ) ), 0 );
 	}
 
-    HT_ASSERT( std::size( gpuMlts ) );
+    auto outBlob = std::span{ ( u8* ) &gpuMlts[ 0 ], ht::end_ptr( gpuPld ) };
+    HT_ASSERT( std::size( outBlob ) > 0 );
 
-    return { .meshlets = gpuMlts, .payload = gpuPld };
+    return std::tuple{ outBlob, std::size( gpuMlts ) };
 }
 
 // TODO: add one in sys_sync
@@ -510,12 +531,19 @@ static void HpkCreateCellsStaticSurfacesParallelJob( TRIVIAL_RANGE_T auto cellsS
             float cellQuantGridInvStep = 1.0f / ( float ) cellQuantGrid.gridStep;
             for( auto& vtx : surfPos )
             {
-                vtx = ht::round( ( float3 ) vtx * ( float ) cellQuantGrid.gridStep ) * cellQuantGridInvStep;
+                // NOTE: + 0.0f turns -0.0f into 0.0f;
+                // meshopt compares raw bytes, so it would treat them as different positions
+                vtx = ht::round( ( float3 ) vtx * ( float ) cellQuantGrid.gridStep ) * cellQuantGridInvStep + 0.0f;
             }
             for( auto& n : surfAttr )
             {
                 n = ht::round( ( float3 ) n * 65536.0f ) * ( 1.0f / 65536.0f );
             }
+
+            // NOTE: filter out degen triangles; and we filter AFTER the grid snap to remove ny "destoyed" tris too
+            surfIdx.resize( meshopt_filterIndexBuffer( &surfIdx[ 0 ], &surfIdx[ 0 ],
+                std::size( surfIdx ), &surfPos[ 0 ].x, std::size( surfPos ),
+                sizeof( surfPos[ 0 ] ), sizeof( surfPos[ 0 ] ) ) );
 
             auto xform = trs_t{ .t = cellWorldCenter, .r = IDENTITY_TRS.r, .s = IDENTITY_TRS.s };
             surfChunk = HpkMakeSurfChunk( surfPos, surfAttr, surfIdx, xform, cellStorage );
@@ -638,24 +666,17 @@ static void HpkSurfaceLODChainAndQuantizationParallelJob( std::span<const sys_pa
                     meshlet_config{}, tmpArena, outArena );
 
                 HT_ASSERT( std::size( hpkMlts ) < MAX_MESHLETS_PER_MESH );
-                hpk_quant_mlts quantLODMlts = HpkQuantizeMeshletsPerSurface( hpkMlts, gridResInBits, outArena );
+                auto[ lodBlob, outMltCount ] = HpkPackAndQuantizeMeshletsPerSurface(
+                    hpkMlts, gridResInBits, outArena );
 
-                // NOTE: not universally correct but simplest
-                u64 szInBytes = u64( ht::end_ptr( quantLODMlts.payload ) - ( u8* )( &quantLODMlts.meshlets[ 0 ] ) );
-
-                HT_UNPOISON( ( u8* )( &quantLODMlts.meshlets[ 0 ] ), szInBytes );
-                std::ranges::move( quantLODMlts.payload, ( u8* ) ht::end_ptr( quantLODMlts.meshlets ) );
-
-                auto lodPayload     = std::span{ ( u8* )( &quantLODMlts.meshlets[ 0 ] ),
-                    BYTE_COUNT( quantLODMlts.meshlets ) + BYTE_COUNT( quantLODMlts.payload ) };
                 compScratchBuff.clear();
                 //std::span<u8> compressedOut = HpkZSTDCompressInVrtArray( pThreadZstdCtx, lodPayload, zstdScratchBuff );
-                std::span<u8> compressedOut = HpkGDeflateCompressToVrtArray( pGDeflateCtx, lodPayload, compScratchBuff );
+                std::span<u8> compressedOut = HpkGDeflateCompressToVrtArray( pGDeflateCtx, lodBlob, compScratchBuff );
 
                 surfLODs.push_back( {
                     .firstByteOffset_64GB   = cellFileBuff.AppendBytesBlocking( compressedOut ),
-                    .byteCountMltHeaders    = BYTE_COUNT( quantLODMlts.meshlets ),
-                    .byteCountPayload       = BYTE_COUNT( quantLODMlts.payload ),
+                    .meshletCount           = outMltCount,
+                    .byteCountRaw           = std::size( lodBlob ),
                     .byteCountCompressed    = std::size( compressedOut )
                 } );
 

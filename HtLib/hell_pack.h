@@ -42,8 +42,8 @@ HT_DEF_STRUCT_W_HASH( hpk_file_header,
 
 HT_DEF_STRUCT_W_HASH( hpk_lod_desc,
     u64 firstByteOffset_64GB    : 36;//    = 0;
-    u64 byteCountMltHeaders     : 28;//    = 0;
-    u64 byteCountPayload        : 28;//    = 0;
+    u64 meshletCount            : 28;//    = 0;
+    u64 byteCountRaw            : 28;//    = 0;
     u64 byteCountCompressed     : 28;//    = 0;
     u64 padding                 : 8; //    = 0;
 );

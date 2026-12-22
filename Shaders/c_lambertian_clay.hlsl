@@ -23,22 +23,26 @@ void LambertianClayCsMain( u32x3 globalDispatchID : SV_DispatchThreadID )
 
     vbuffer_pixel       vBuffPixel  = VBufferUnpackPixel( rawPixel );
 
-    gpu_meshlet         mlt         = device_ptr<gpu_meshlet>( g_GlobalData.mltAddr )[ vBuffPixel.mltId ];
     gpu_instance        inst        = device_ptr<gpu_instance>( g_GlobalData.instAddr )[ vBuffPixel.instId ];
-    // NOTE: this is fucking stupid but we'll see later
-    RHNDL32( gpu_mesh ) hMesh       = device_ptr<RHNDL32( gpu_mesh )>( g_GlobalData.meshRefAddr )[ inst.meshIdx ];
-   	gpu_mesh            meshDesc    = device_ptr<gpu_mesh>( g_GlobalData.meshDescAddr )[ hMesh.idx ];
+    gpu_pkd_surface     surfDesc    = device_ptr<gpu_pkd_surface>( g_GlobalData.surfTableAddr )[ inst.surfIdx ];
 
-    u32x2 mltVtxStreamSizes = GPUMeshletComputeVtxStreamSizes( mlt );
+    u64                 mltDataAddr = g_GlobalData.geomDataAddr + surfDesc.lods[ vBuffPixel.lodId ].firstByteOffset_4GB;
+    gpu_pkd_mlt         thisPkdMlt  = device_ptr<gpu_pkd_mlt>( mltDataAddr )[ vBuffPixel.mltId ];
+    gpu_mlt             currMlt     = HtUnpackGpuMeshlet( thisPkdMlt );
 
-    u64 mltPayloadAddr      = g_GlobalData.pldAddr + meshDesc.lods[ vBuffPixel.lodId ].payloadStartInBytes + mlt.offsetInPayload;
+    device_ptr<u32>     pPosStream  = device_ptr<u32>( mltDataAddr + HtGetMltPosStreamFirstByte_Rel( currMlt ) );
+    device_ptr<u32>     pPkdIdxBuff = device_ptr<u32>( mltDataAddr + HtGetMltIdxBuffFirstByte_Rel( currMlt ) );
 
-    u32 triStartInBytes     = vBuffPixel.triId * 3 + dot( u32x2( 1, 1 ), mltVtxStreamSizes );
-    u32x3 vtxIDs    = FetchTriangleIndicesFromMegaBuff( device_ptr<u32>( mltPayloadAddr ), triStartInBytes );
+    u32 bitStride = firstbithigh( currMlt.vtxCount - 1 ) + 1;
+    u32x3 vtxIDs = {
+        UnpackFromBitstream( pPkdIdxBuff, bitStride, ( vBuffPixel.triId * 3 + 0 ) * bitStride ),
+        UnpackFromBitstream( pPkdIdxBuff, bitStride, ( vBuffPixel.triId * 3 + 1 ) * bitStride ),
+        UnpackFromBitstream( pPkdIdxBuff, bitStride, ( vBuffPixel.triId * 3 + 2 ) * bitStride )
+    };
 
-    float3 p0       = DecodeVertexFromMegaBuff( mlt, device_ptr<u32>( mltPayloadAddr ), vtxIDs.x );
-    float3 p1       = DecodeVertexFromMegaBuff( mlt, device_ptr<u32>( mltPayloadAddr ), vtxIDs.y );
-    float3 p2       = DecodeVertexFromMegaBuff( mlt, device_ptr<u32>( mltPayloadAddr ), vtxIDs.z );
+    float3 p0       = DecodeVertexFromMegaBuff( currMlt, pPosStream, vtxIDs.x );
+    float3 p1       = DecodeVertexFromMegaBuff( currMlt, pPosStream, vtxIDs.y );
+    float3 p2       = DecodeVertexFromMegaBuff( currMlt, pPosStream, vtxIDs.z );
 
     view_data cam   = device_ptr<view_data>( g_GlobalData.viewsAddr )[ pushBlock.camIdx ];
     float4x4 mvp    = mul( f4x3_To_f4x4_Affine( inst.toWorld ), cam.mainViewProj );
@@ -61,14 +65,14 @@ void LambertianClayCsMain( u32x3 globalDispatchID : SV_DispatchThreadID )
     float3 baryW        = ndcBary * invW;
     float3 perspBary    = baryW / ( baryW.x + baryW.y + baryW.z );
 
-    device_ptr<oct16x2> vtxAttrBuff = { mltPayloadAddr + mltVtxStreamSizes.x };
+    device_ptr<oct16x2> vtxAttrBuff = { mltDataAddr + HtGetMltAttrStreamFirstByte_Rel( currMlt ) };
     oct16x2 pkd_n0  = vtxAttrBuff[ vtxIDs.x ];
     oct16x2 pkd_n1  = vtxAttrBuff[ vtxIDs.y ];
     oct16x2 pkd_n2  = vtxAttrBuff[ vtxIDs.z ];
 
-    float3 n0       = DecodeOctaNormal( float2( pkd_n0 & 0xffffu, ( pkd_n0 >> 16 ) & 0xffffu ) );
-    float3 n1       = DecodeOctaNormal( float2( pkd_n1 & 0xffffu, ( pkd_n1 >> 16 ) & 0xffffu ) );
-    float3 n2       = DecodeOctaNormal( float2( pkd_n2 & 0xffffu, ( pkd_n2 >> 16 ) & 0xffffu ) );
+    float3 n0       = DecodeOctaNormal( UnpackSnorm2x16( pkd_n0 ) );
+    float3 n1       = DecodeOctaNormal( UnpackSnorm2x16( pkd_n1 ) );
+    float3 n2       = DecodeOctaNormal( UnpackSnorm2x16( pkd_n2 ) );
 
     float3 nInterp  = perspBary.x * n0 + perspBary.y * n1 + perspBary.z * n2;
     float3 N        = normalize( mul( float4( nInterp, 0.0f ), f4x3_To_f4x4_Affine( inst.toWorld ) ) ).xyz;

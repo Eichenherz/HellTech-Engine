@@ -64,7 +64,7 @@ CONSTEXPR u64 MAX_MESHLETS_PER_MESH = ~u16( 0 );
 struct gpu_surf_lod
 {
     u32 firstByteOffset_4GB; // NOTE: 4 GBs of geometry is plenty i guess
-    u32 byteCountMltHeaders; // NOTE: the data the mlts point to is relative to the above field
+    u32 meshletCount; // NOTE: the data the mlts point to is relative to the above field
 };
 
 struct gpu_pkd_surface
@@ -76,42 +76,18 @@ struct gpu_pkd_surface
     gpu_surf_lod    lods[ MAX_LOD_LEVELS_COUNT ];
 };
 
-#ifndef __cplusplus
-u32 GPUMeshGetLodMask( in gpu_mesh mesh )
-{
-    u32 resMask = 0;
-    [unroll] for( u32 li = 0; li < MAX_LOD_LEVELS_COUNT; ++li )
-    {
-        u32x3 lodAsVec = u32x3( mesh.lods[ li ].payloadStartInBytes, mesh.lods[ li ].firstMlt, mesh.lods[ li ].mltCount );
-        resMask |= ( ( u32 ) any( u32x3( 0, 0, 0 ) != lodAsVec ) ) << li;
-    }
-    return resMask;
-}
-#endif
-
 CONSTEXPR u64 MAX_VTX_PER_MLT	= 64;
 CONSTEXPR u64 MAX_TRIS_PER_MLT	= 128;
 CONSTEXPR u64 MLT_MAX_INDEX		= 1ull << 12;
 // NOTE: this 2 level LOD scheme is inspired by https://x.com/zeuxcg/status/1810841187433205817
 
-// NOTE: the payload will be LOCAL and laid as [ pos ][ attrs ][ idxLOD0 ][ idxLOD1 ]
-struct [[deprecated]] gpu_meshlet
-{
-	pkd_fp32x3	aabbMin;
-	pkd_fp32x3	aabbMax;
-    u64         offsetInPayload; // NOTE: always 4 bytes aligned
-	u32		    packed8888_XYZ_Grid_BitDepth;
-	// NOTE: packed as: lowest bytes - [ 8 VtxCount | 12 lod0_Idx | 12 lod_1_Idx ] - highest bytes
-	u32		    packed8_12_12_VtxCount_Lod_01_IdxCount;
-	float	    lodError;
-};
-
+// NOTE: the payload will be LOCAL and laid as [ pos ][ attrs ][ idx ][ idxLOD1 ]
 struct gpu_pkd_mlt
 {
     pkd_fp32x3	aabbMin;
     pkd_fp32x3	aabbMax;
     u32         _word0;
-    // offsetInPayload_4MB  : 21    // NOTE: always 4 bytes aligned; start wr to a parent's surface LOD
+    // offsetInBlob_8MB     : 21    // NOTE: always 4 bytes aligned; start wr to a parent's surface LOD start
     // vtxCountMinus1       : 6     // NOTE: minus 1 bc we hold in the range 1 - MAX_MLT_ smth _COUNT !!!
     // padding              : 5
     u32         _word1;
@@ -126,7 +102,7 @@ struct gpu_mlt
 {
     pkd_fp32x3	aabbMin;
     pkd_fp32x3	aabbMax;
-    u32         offsetInPayload_4MB;
+    u32         offsetInBlob_8MB;
     u32         vtxCount;
     u32         triCount;
     u32         gridResInBits;
@@ -138,7 +114,7 @@ inline gpu_pkd_mlt HtPackGpuMeshlet( gpu_mlt mlt )
     gpu_pkd_mlt pkdMlt = {
         mlt.aabbMin,
         mlt.aabbMax,
-        ( mlt.offsetInPayload_4MB >> 2 ) | ( ( mlt.vtxCount - 1 ) << 21 ),
+        ( mlt.offsetInBlob_8MB >> 2 ) | ( ( mlt.vtxCount - 1 ) << 21 ),
         ( mlt.triCount - 1 ) | ( mlt.bitDepth.x << 7 ) | ( mlt.bitDepth.y << 12 ) | ( mlt.bitDepth.z << 17 )
             | ( mlt.gridResInBits << 22 )
     };
@@ -154,30 +130,30 @@ inline gpu_mlt HtUnpackGpuMeshlet( gpu_pkd_mlt pkdMlt )
         ( ( pkdMlt._word0 >> 21 ) & 0x3F ) + 1,
         ( pkdMlt._word1 & 0x7F ) + 1,
         ( pkdMlt._word1 >> 22 ) & 0x1F,
-        pkd_u32x3( ( pkdMlt._word1 >> 7 ) & 0x1F, ( pkdMlt._word1 >> 12 ) & 0x1F, ( pkdMlt._word1 >> 17 ) & 0x1F )
+        pkd_u32x3(
+            ( pkdMlt._word1 >> 7 ) & 0x1F,
+            ( pkdMlt._word1 >> 12 ) & 0x1F,
+            ( pkdMlt._word1 >> 17 ) & 0x1F )
     };
     return mlt;
 }
 
-#ifndef __cplusplus
-u32x3 UnpackMeshletVtxAndLodIdxCount( in gpu_meshlet mlt )
+inline u32 HtGetMltPosStreamFirstByte_Rel( gpu_mlt mlt )
 {
-	u32		packed_8_12x2	= mlt.packed8_12_12_VtxCount_Lod_01_IdxCount;
-	u32x3	unpackShifted	= { packed_8_12x2, packed_8_12x2 >> 8, packed_8_12x2 >> 20 }; // 0, + 8, + 12
-	u32		lodMask			= ( 1u << 12 ) - 1;
-	return unpackShifted & u32x3( 0xff, lodMask, lodMask );
+    return mlt.offsetInBlob_8MB;
 }
 
-u32x2 GPUMeshletComputeVtxStreamSizes( in gpu_meshlet mlt )
+inline u32 HtGetMltAttrStreamFirstByte_Rel( gpu_mlt mlt )
 {
-    u32x4   xyz_Grid_BitDepth   = unpack_u8u32( mlt.packed8888_XYZ_Grid_BitDepth );
-    u64     bitsPerPos          = xyz_Grid_BitDepth.x + xyz_Grid_BitDepth.y + xyz_Grid_BitDepth.z;
-    u64     vtxCount            = mlt.packed8_12_12_VtxCount_Lod_01_IdxCount & 0xff;
-    u64     posBitstreamSzBytes = ( ( bitsPerPos * vtxCount + 63 ) / 64 ) * 8;
-
-    return u32x2( posBitstreamSzBytes, sizeof( oct16x2 ) * vtxCount );
+    u32 posBytes = ( ( mlt.bitDepth.x + mlt.bitDepth.y + mlt.bitDepth.z ) * mlt.vtxCount + 63 ) / 64 * 8;
+    return mlt.offsetInBlob_8MB + posBytes;
 }
-#endif
+
+inline u32 HtGetMltIdxBuffFirstByte_Rel( gpu_mlt mlt )
+{
+    u32 posBytes = ( ( mlt.bitDepth.x + mlt.bitDepth.y + mlt.bitDepth.z ) * mlt.vtxCount + 63 ) / 64 * 8;
+    return mlt.offsetInBlob_8MB + posBytes + sizeof( oct16x2 ) * mlt.vtxCount;
+}
 
 STATIC_ASSERT( 32 == sizeof( gpu_pkd_mlt ), "Size mismatch!" );
 
@@ -203,15 +179,6 @@ struct draw_meshlet_command
 	u32    vertexOffset;
 	u32    firstInstance;
 #endif
-};
-
-struct draw_meshlet_cmd_data
-{
-    u32 meshPayloadStartInBytes;
-	u32 globalInstId    : 28;
-	u32 lodIdx          : 4;
-	u32 globalMltId     : 28;
-    u32 padding         : 4;
 };
 
 struct draw_instanced_indexed_indirect
@@ -262,19 +229,18 @@ struct luminance_histogram
 
 struct visible_instance
 {
-    u32 meshPayloadStartInBytes;
+    u32 surfFirstByteOffset_4GB;
 	u32 instId : 28;
 	u32 lodIdx : 4;
-	u32 meshletOffset;
 	u32 meshletCount;
 };
 
-struct meshlet_cull_wok_item
+struct meshlet_work_item
 {
-    u32 meshPayloadStartInBytes;
+    u32 surfFirstByteOffset_4GB;
 	u32 instId : 28;
 	u32 lodIdx : 4;
-	u32 globMltId;
+	u32 mltIdSurfLocal;
 };
 
 struct culling_pass_params
@@ -286,33 +252,36 @@ struct culling_pass_params
 
     u64 mltToTestAddr;
     u64 mltToTestCounterAddr;
+
+    u64 visibleMltAddr;
+    u64 visibleMltCounterAddr;
     u64 occludedMltAddr;
     u64 occludedMltCounterAddr;
 
+    u64 mltExpansionTriCounterAddr;
+    u64 mergedMltIndexBuffAddr;
+
+    u64 mltDrawsBuffAddr;
+
     u64 dispatchCmdsAddr;
-    u64 drawCmdsAddr;
-    u64 drawDataAddr;
-    u64 drawCounterAddr;
     
+    u32 isLatePass;
+    u32 instCount;
+    u32 instCullWorkGrX;
+
+    u32 camIdx;
     u32 hizTexIdx;
     u32 hizSamplerIdx;
 
-    u32 instCount;
-    u32 isLatePass;
-    u32 instCullWorkGrX;
-    
-    u32 camIdx;
-    
     // DBG
     u32 enableInstCull;
+    u32 enableSurfLod;
     u32 enableMltCull;
-    u32 enableMeshLod;
-    u32 enableMltLod;
 };
 
 struct vbuffer_params
 {
-	u64 drawDataAddr;
+	u64 mltDrawAddr;
 	u32 camIdx;
 };
 
@@ -395,6 +364,12 @@ struct indirect_dispatcher_params
     u32 cullShaderWorkGrX;
 };
 
+struct draw_merged_init_params
+{
+    u64 drawIndirectCmdsAddr;
+    u64 mltExpansionTriCounterAddr;
+};
+
 struct imgui_vertex
 {
     float   x, y;
@@ -413,14 +388,16 @@ struct imgui_pass_args
 
 struct global_data
 {
-	u64 mltAddr;
-	u64 pldAddr;
-	u64 meshDescAddr;
-    u64 meshRefAddr;
+	u64 geomDataAddr;
+    // NOTE: ideally we'd not want to pay for all surfaces;
+    // but this is simplest AND allows us to use BAKED node references
+	u64 surfTableAddr;
 	u64 instAddr;
     u64 viewsAddr;
     u64 lodRequestsAddr;
-    u64 padding; // TODO: fix this on the CPU size
+    u64 padding0; // TODO: fix this on the CPU size
+    u64 padding1; // TODO: fix this on the CPU size
+    u64 padding2; // TODO: fix this on the CPU size
 };
 
 STATIC_ASSERT( 64 == sizeof( global_data ), "" );

@@ -127,7 +127,7 @@ struct renderer_interface
 {
     virtual void		    InitBackend( u64 hInst, u64 hWnd ) = 0;
     virtual bool            PollJobCompletion( atomic_u64* hJobDoneSignal ) = 0;
-    virtual ht_lod_alloc_t  AllocMeshletsMem( u64 byteCountMltHeaders, u64 byteCountPayload ) = 0;
+    virtual ht_lod_alloc_t  AllocMeshletsMem( u64 mltBlobByteCount ) = 0;
     virtual void		    UploadMeshes( atomic_u64*, std::span<const dma_req>, linear_arena& ) = 0;
     virtual void		    HostFrames( const frame_data&, linear_arena&, gpu_data& ) = 0;
     virtual std::span<u8>   GetDMABuffer() = 0;

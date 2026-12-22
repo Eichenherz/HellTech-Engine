@@ -384,12 +384,11 @@ void helltech::UploadAssets( linear_arena& scratchpadArena )
 
             // NOTE: for now we only need to upload lod 0 as we're testing stuff out
             const hpk_lod_desc& hpkLodLevel = hpkSurf.lods[ 0 ];
-            ht_lod_alloc_t lodAlloc = pRenderer->AllocMeshletsMem(
-                hpkLodLevel.byteCountMltHeaders, hpkLodLevel.byteCountPayload );
+            ht_lod_alloc_t lodAlloc = pRenderer->AllocMeshletsMem( hpkLodLevel.byteCountRaw );
 
             gpu_surf_lod lod = {
-                .firstByteOffset_4GB = lodAlloc.offset,
-                .byteCountMltHeaders = ( u32 ) hpkLodLevel.byteCountMltHeaders
+                .firstByteOffset_4GB    = lodAlloc.offset,
+                .meshletCount           = ( u32 ) hpkLodLevel.meshletCount
             };
 
             std::span<u8> dmaMem = AllocMemFromRing( *g_pHtBatchStreamer, hpkLodLevel.byteCountCompressed );
@@ -412,7 +411,7 @@ void helltech::UploadAssets( linear_arena& scratchpadArena )
                 .srcFirstByte   = ( u64 )( &dmaMem[ 0 ] - &g_pHtBatchStreamer->deviceDMABuff[ 0 ] ),
                 .dstFirstByte   = lodAlloc.offset,
                 .compSize       = hpkLodLevel.byteCountCompressed,
-                .rawSize        = u32( hpkLodLevel.byteCountMltHeaders + hpkLodLevel.byteCountPayload )
+                .rawSize        = ( u32 ) hpkLodLevel.byteCountRaw
             } );
         }
 

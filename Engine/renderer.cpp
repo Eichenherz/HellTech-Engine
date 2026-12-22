@@ -717,8 +717,7 @@ struct culling_pass_args
     
     bool                enableInstCull;
     bool                enableMltCull;
-    bool                enableMeshLod;
-    bool                enableMltLod;
+    bool                enableSurfLod;
 };
 
 // TODO: dispatch continuation in the passes !
@@ -727,24 +726,30 @@ struct culling_pass
     // NOTE: these are max capped
 	vk_buffer			visibleInstances;
 	vk_buffer			visibleInstCounter;
-	vk_buffer			meshletsToTestBuff;
-	vk_buffer			meshletsToTestCounter;
-
 	vk_buffer			occludedInstances;
 	vk_buffer			occludedInstancesCounter;
+
+	vk_buffer			mltsToTestBuff;
+	vk_buffer			mltsToTestCounter;
+
+	vk_buffer           visibleMeshlets;
+	vk_buffer           visibleMeshletsCounter; // NOTE: will be used as the drawCounter too
 	vk_buffer			occludedMeshlets;
 	vk_buffer			occludedMeshletsCounter;
 
+	vk_buffer           mltExpansionTriCounter;
+	vk_buffer           mergedMltIndexBuff;
+
+	vk_buffer			mltDrawsBuff;
+
+
 	vk_buffer			dispatchIndirect;
 
-	vk_buffer			drawCmds;
-	vk_buffer			drawData;
-	vk_buffer			drawCounter;
-
 	vk_compute_pipeline	instCullPipeline;
-	vk_compute_pipeline	instExpansionPipeline;
+	vk_compute_pipeline	surfExpansionPipeline;
 	vk_compute_pipeline	indirectDispatchPipeline;
 	vk_compute_pipeline	meshletCullPipeline;
+    vk_compute_pipeline	meshletExpansionPipeline;
 	vk_compute_pipeline	cullingInitPipeline;
 
 	void Init()
@@ -756,8 +761,8 @@ struct culling_pass
 		instCullPipeline = pVkCtx->CreateComputePipeline( instCull );
 
 		vk_shader instExp = pVkCtx->CreateShaderFromSpirv( SysReadWholeFile(
-			"bin/SpirV/compute_ExpandDrawsCsMain.spirv", tempArena ) );
-		instExpansionPipeline = pVkCtx->CreateComputePipeline( instExp );
+			"bin/SpirV/compute_ExpandSurfacesCsMain.spirv", tempArena ) );
+		surfExpansionPipeline = pVkCtx->CreateComputePipeline( instExp );
 
 		vk_shader dispatcher = pVkCtx->CreateShaderFromSpirv( SysReadWholeFile(
 		    "bin/SpirV/compute_IndirectDispatcherCsMain.spirv", tempArena ) );
@@ -766,6 +771,10 @@ struct culling_pass
 		vk_shader meshletCs = pVkCtx->CreateShaderFromSpirv( SysReadWholeFile(
 		    "bin/SpirV/compute_MeshletCullCsMain.spirv", tempArena ) );
 		meshletCullPipeline = pVkCtx->CreateComputePipeline( meshletCs );
+
+	    vk_shader mltExpCs = pVkCtx->CreateShaderFromSpirv( SysReadWholeFile(
+            "bin/SpirV/compute_MeshletExpanderCsMain.spirv", tempArena ) );
+	    meshletExpansionPipeline = pVkCtx->CreateComputePipeline( mltExpCs );
 
 		vk_shader initCs = pVkCtx->CreateShaderFromSpirv( SysReadWholeFile(
 		    "bin/SpirV/compute_CsMainCullingInit.spirv", tempArena ) );
@@ -776,37 +785,9 @@ struct culling_pass
 			pVkCtx->DestroyShaderModule( instExp.module );
 			pVkCtx->DestroyShaderModule( dispatcher.module );
 			pVkCtx->DestroyShaderModule( meshletCs.module );
+		    pVkCtx->DestroyShaderModule( mltExpCs.module );
 			pVkCtx->DestroyShaderModule( initCs.module );
 		};
-
-		drawCounter = pVkCtx->CreateBuffer( {
-			.name			= "Buff_DrawCount",
-			.usageFlags 	= buffer_usage::STORAGE | buffer_usage::BDA | buffer_usage::INDIRECT,
-			.szInBytes 	    = 1 * sizeof( u32 ),
-			.memProps		= buffer_mem_props::GPU_ONLY,
-		    .alignment      = HT_GPU_CACHELINE_SZ_IN_BYTES
-		} );
-
-		drawCmds = pVkCtx->CreateBuffer( {
-			.name			= "Buff_DrawCmds",
-			.usageFlags		= buffer_usage::STORAGE | buffer_usage::BDA | buffer_usage::INDIRECT ,
-			.szInBytes	    = MAX_MESHLETS_IN_SCENE * sizeof( draw_meshlet_command ),
-			.memProps		= buffer_mem_props::GPU_ONLY
-		} );
-
-		drawData = pVkCtx->CreateBuffer( {
-			.name			= "Buff_DrawData",
-			.usageFlags		= buffer_usage::STORAGE | buffer_usage::BDA,
-			.szInBytes	    = MAX_MESHLETS_IN_SCENE * sizeof( draw_meshlet_cmd_data ),
-			.memProps		= buffer_mem_props::GPU_ONLY
-		} );
-
-		dispatchIndirect = pVkCtx->CreateBuffer( {
-			.name			= "Buff_DispatchIndirect",
-			.usageFlags		= buffer_usage::STORAGE | buffer_usage::BDA | buffer_usage::INDIRECT,
-			.szInBytes	    = 1 * sizeof( dispatch_command ),
-			.memProps		= buffer_mem_props::GPU_ONLY
-		} );
 
 		visibleInstances = pVkCtx->CreateBuffer( {
 			.name			= "Buff_VisibleInstances",
@@ -838,14 +819,15 @@ struct culling_pass
 		    .alignment      = HT_GPU_CACHELINE_SZ_IN_BYTES
 		} );
 
-		meshletsToTestBuff = pVkCtx->CreateBuffer( {
+
+		mltsToTestBuff = pVkCtx->CreateBuffer( {
 			.name			= "Buff_MeshletsToProcess",
 			.usageFlags		= buffer_usage::STORAGE | buffer_usage::BDA,
-			.szInBytes	    = MAX_MESHLETS_IN_SCENE * sizeof( meshlet_cull_wok_item ),
+			.szInBytes	    = MAX_MESHLETS_IN_SCENE * sizeof( meshlet_work_item ),
 			.memProps		= buffer_mem_props::GPU_ONLY
 		} );
 
-		meshletsToTestCounter = pVkCtx->CreateBuffer( {
+		mltsToTestCounter = pVkCtx->CreateBuffer( {
 			.name			= "Buff_MeshletsToProcessCount",
 			.usageFlags		= buffer_usage::STORAGE | buffer_usage::BDA,
 			.szInBytes	    = 1 * sizeof( u32 ),
@@ -853,10 +835,26 @@ struct culling_pass
 		    .alignment      = HT_GPU_CACHELINE_SZ_IN_BYTES
 		} );
 
+
+		visibleMeshlets = pVkCtx->CreateBuffer( {
+			.name           = "Buff_VisibleMeshlets",
+			.usageFlags     = buffer_usage::STORAGE | buffer_usage::BDA,
+			.szInBytes      = MAX_MESHLETS_IN_SCENE * sizeof( meshlet_work_item ),
+			.memProps       = buffer_mem_props::GPU_ONLY
+		} );
+
+		visibleMeshletsCounter = pVkCtx->CreateBuffer( {
+			.name           = "Buff_VisibleMeshletsCount",
+			.usageFlags     = buffer_usage::STORAGE | buffer_usage::BDA | buffer_usage::INDIRECT,
+			.szInBytes      = 1 * sizeof( u32 ),
+			.memProps       = buffer_mem_props::GPU_ONLY,
+			.alignment      = HT_GPU_CACHELINE_SZ_IN_BYTES
+		} );
+
 		occludedMeshlets = pVkCtx->CreateBuffer( {
 			.name			= "Buff_OccludedMeshlets",
 			.usageFlags		= buffer_usage::STORAGE | buffer_usage::BDA,
-			.szInBytes	    = MAX_MESHLETS_IN_SCENE * sizeof( meshlet_cull_wok_item ),
+			.szInBytes	    = MAX_MESHLETS_IN_SCENE * sizeof( meshlet_work_item ),
 			.memProps		= buffer_mem_props::GPU_ONLY
 		} );
 
@@ -866,6 +864,38 @@ struct culling_pass
 			.szInBytes	    = 1 * sizeof( u32 ),
 		    .memProps		= buffer_mem_props::GPU_ONLY,
 		    .alignment      = HT_GPU_CACHELINE_SZ_IN_BYTES
+		} );
+
+
+		mltExpansionTriCounter = pVkCtx->CreateBuffer( {
+			.name           = "Buff_MltExpansionTriCounter",
+			.usageFlags     = buffer_usage::STORAGE | buffer_usage::BDA,
+			.szInBytes      = 1 * sizeof( u32 ),
+			.memProps       = buffer_mem_props::GPU_ONLY,
+			.alignment      = HT_GPU_CACHELINE_SZ_IN_BYTES
+		} );
+
+		mergedMltIndexBuff = pVkCtx->CreateBuffer( {
+			.name           = "Buff_MergedMltIndices",
+			.usageFlags     = buffer_usage::STORAGE | buffer_usage::BDA | buffer_usage::INDEX,
+			.szInBytes      = 100 * MB, // NOTE: arbitrarily chosen
+			.memProps       = buffer_mem_props::GPU_ONLY
+		} );
+
+
+		mltDrawsBuff = pVkCtx->CreateBuffer( {
+			.name			= "Buff_MltDraws",
+			.usageFlags		= buffer_usage::STORAGE | buffer_usage::BDA | buffer_usage::INDIRECT ,
+			.szInBytes	    = MAX_MESHLETS_IN_SCENE * sizeof( draw_meshlet_command ),
+			.memProps		= buffer_mem_props::GPU_ONLY
+		} );
+
+
+		dispatchIndirect = pVkCtx->CreateBuffer( {
+			.name			= "Buff_DispatchIndirect",
+			.usageFlags		= buffer_usage::STORAGE | buffer_usage::BDA | buffer_usage::INDIRECT,
+			.szInBytes	    = 1 * sizeof( dispatch_command ),
+			.memProps		= buffer_mem_props::GPU_ONLY
 		} );
 	}
 
@@ -883,29 +913,32 @@ struct culling_pass
 	        .occludedInstAddr           = occludedInstances.devicePointer,
 	        .occludedInstCounterAddr    = occludedInstancesCounter.devicePointer,
 
-	        .mltToTestAddr              = !latePass ? meshletsToTestBuff.devicePointer : occludedMeshlets.devicePointer,
-	        .mltToTestCounterAddr       = !latePass ? meshletsToTestCounter.devicePointer : occludedMeshletsCounter.devicePointer,
+	        .mltToTestAddr              = !latePass ? mltsToTestBuff.devicePointer : occludedMeshlets.devicePointer,
+	        .mltToTestCounterAddr       = !latePass ? mltsToTestCounter.devicePointer : occludedMeshletsCounter.devicePointer,
+
+	        .visibleMltAddr             = visibleMeshlets.devicePointer,
+	        .visibleMltCounterAddr      = visibleMeshletsCounter.devicePointer,
 	        .occludedMltAddr            = !latePass ? occludedMeshlets.devicePointer : 0,
 	        .occludedMltCounterAddr     = !latePass ? occludedMeshletsCounter.devicePointer : 0,
 
-	        .dispatchCmdsAddr           = dispatchIndirect.devicePointer,
-	        .drawCmdsAddr               = drawCmds.devicePointer,
-	        .drawDataAddr               = drawData.devicePointer,
-	        .drawCounterAddr            = drawCounter.devicePointer,
+	        .mltExpansionTriCounterAddr = mltExpansionTriCounter.devicePointer,
+	        .mergedMltIndexBuffAddr     = mergedMltIndexBuff.devicePointer,
 
-	        .hizTexIdx                  = args.hizDesc.slot,
-	        .hizSamplerIdx              = args.samplerDesc.slot,
-	        .instCount                  = args.instCount,
+	        .mltDrawsBuffAddr           = mltDrawsBuff.devicePointer,
+
+	        .dispatchCmdsAddr           = dispatchIndirect.devicePointer,
 
 	        .isLatePass                 = latePass,
+	        .instCount                  = args.instCount,
 	        .instCullWorkGrX            = instCullPipeline.groupSize.x,
 
 	        .camIdx                     = args.camIdx,
+	        .hizTexIdx                  = args.hizDesc.slot,
+	        .hizSamplerIdx              = args.samplerDesc.slot,
 
-	        .enableInstCull            = args.enableInstCull,
+	        .enableInstCull             = args.enableInstCull,
+	        .enableSurfLod              = args.enableSurfLod,
 	        .enableMltCull              = args.enableMltCull,
-	        .enableMeshLod              = args.enableMeshLod,
-	        .enableMltLod               = args.enableMltLod
 	    };
 
 	    cmdBuff.DispatchCompute( cullingInitPipeline, pushBlock, u32x3{ 1, 1, 1 } );
@@ -922,14 +955,14 @@ struct culling_pass
 		    indirect_dispatcher_params pushBlockDispatch = {
 		        .dispatchCmdBuffAddr    = dispatchIndirect.devicePointer,
 		        .counterBufferAddr      = visibleInstCounter.devicePointer,
-		        .cullShaderWorkGrX      = instExpansionPipeline.groupSize.x
+		        .cullShaderWorkGrX      = surfExpansionPipeline.groupSize.x
 		    };
 		    cmdBuff.DispatchCompute( indirectDispatchPipeline, pushBlockDispatch, u32x3{ 1, 1, 1 } );
 	    }
 
 		cmdBuff.CmdPipelineMemoryBarriers( std::array{ computeBarrier } );
 
-	    cmdBuff.DispatchComputeIndirect( instExpansionPipeline, pushBlock, dispatchIndirect );
+	    cmdBuff.DispatchComputeIndirect( surfExpansionPipeline, pushBlock, dispatchIndirect );
 
 		cmdBuff.CmdPipelineMemoryBarriers( std::array{ computeBarrier } );
 
@@ -937,7 +970,7 @@ struct culling_pass
 		    indirect_dispatcher_params pushBlockDispatch = {
 		        .dispatchCmdBuffAddr    = dispatchIndirect.devicePointer,
 		        .counterBufferAddr      = !latePass ?
-		                                    meshletsToTestCounter.devicePointer : occludedMeshletsCounter.devicePointer,
+		                                    mltsToTestCounter.devicePointer : occludedMeshletsCounter.devicePointer,
 		        .cullShaderWorkGrX      = meshletCullPipeline.groupSize.x
 		    };
 		    cmdBuff.DispatchCompute( indirectDispatchPipeline, pushBlockDispatch, u32x3{ 1, 1, 1 } );
@@ -948,6 +981,21 @@ struct culling_pass
 	    fixed_string<64> mltCullRegionName = { "Meshlet Culling {}", latePass ? 1 : 0 };
 	    HT_PIPELINE_STATS_QUERY( cmdBuff, ( const char* ) mltCullRegionName, cmdBuff.DispatchComputeIndirect(
             meshletCullPipeline, pushBlock, dispatchIndirect ) );
+
+	    cmdBuff.CmdPipelineMemoryBarriers( std::array{ computeBarrier } );
+
+	    {
+		    indirect_dispatcher_params pushBlockDispatch = {
+		        .dispatchCmdBuffAddr    = dispatchIndirect.devicePointer,
+                .counterBufferAddr      = visibleMeshletsCounter.devicePointer,
+                .cullShaderWorkGrX      = meshletExpansionPipeline.groupSize.x
+            };
+		    cmdBuff.DispatchCompute( indirectDispatchPipeline, pushBlockDispatch, u32x3{ 1, 1, 1 } );
+	    }
+
+	    cmdBuff.CmdPipelineMemoryBarriers( std::array{ computeBarrier } );
+
+	    cmdBuff.DispatchComputeIndirect( meshletExpansionPipeline, pushBlock, dispatchIndirect );
 	}
 };
 
@@ -1365,7 +1413,7 @@ struct vbuffer_pass
 		cmdBuff.CmdBindPipelineAndBindlessDesc( gfxVBuffPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS );
 
 		vbuffer_params pushBlock = {
-			.drawDataAddr   = args.drawData.devicePointer,
+			.mltDrawAddr   = args.drawData.devicePointer,
 			.camIdx         = args.camIdx
 		};
 		cmdBuff.CmdPushConstants( &pushBlock, sizeof( pushBlock ) );
@@ -1621,11 +1669,6 @@ static virtual_frame MakeVirtualFrame(
 	};
 }
 
-// NOTE: we always create a gpu_mesh descriptor before upload
-// the actual payload is uploaded on the transfer queue and the engine polls the associated fence,
-// when it triggers all the new associated instances will be promoted;
-// So basically the gpu_mesh buffer can point to stall or unresolved data,
-// but the engine only issues the available instances and only valid data is accessed.
 struct renderer_context final : renderer_interface
 {
 	alignas( 8 ) vk_renderer_config                 config = {};
@@ -1675,9 +1718,9 @@ struct renderer_context final : renderer_interface
 	    return VkGetTimelineSemaValue( pVkCtx->device, pVkCtx->copyQueue.timelineSema ) >=
 	        SysAtomicRead64<sys_fence_t::ACQ>( hJobDoneSignal );
 	}
-	ht_lod_alloc_t  AllocMeshletsMem( u64 byteCountMltHeaders, u64 byteCountPayload ) override
+	ht_lod_alloc_t  AllocMeshletsMem( u64 mltBlobByteCount ) override
 	{
-	    return geometryAllocator.Alloc( ( u32 )( byteCountMltHeaders + byteCountPayload ) );
+	    return geometryAllocator.Alloc( ( u32 ) FwdAlignPot( mltBlobByteCount + sizeof( u64 ), sizeof( u64 ) ) );
 	}
 	void            UploadMeshes( atomic_u64* hJobDoneSignal, std::span<const dma_req> dmaReqs, linear_arena& arena ) override;
 
@@ -1902,9 +1945,8 @@ void renderer_context::HostFrames( const frame_data& frameData, linear_arena& sc
 
     global_data& refGlobalData = ( ( global_data* ) globalData.hostVisible )[ currentFIFIdx ];
     refGlobalData = {
-        .mltAddr		= megaGpuGeometryBuff.devicePointer,
-        .meshDescAddr   = thisVFrame.gpuSurfTable.devicePointer,
-        .meshRefAddr    = thisVFrame.gpuSurfRefs.devicePointer,
+        .geomDataAddr	= megaGpuGeometryBuff.devicePointer,
+        .surfTableAddr  = thisVFrame.gpuSurfTable.devicePointer,
         .instAddr       = thisVFrame.gpuInstances.devicePointer,
         .viewsAddr      = thisVFrame.viewData.devicePointer,
         //.lodRequestsAddr =
@@ -1924,19 +1966,18 @@ void renderer_context::HostFrames( const frame_data& frameData, linear_arena& sc
 
 	    .enableInstCull         = frameData.dbgDrawFlags.toggleInstCull,
         .enableMltCull	        = frameData.dbgDrawFlags.toggleMltCull,
-        .enableMeshLod	        = frameData.dbgDrawFlags.toggleMeshLOD,
-        .enableMltLod	        = frameData.dbgDrawFlags.toggleMltLOD
+        .enableSurfLod	        = false, //frameData.dbgDrawFlags.toggleMeshLOD,
 	};
 
 	HT_GPU_TIMED_ZONE( thisCmdBuff, "GPU Culling 1nd Pass", cullingPass.Execute( thisCmdBuff, cullPassArgs, false ) );
 
 	const vbuffer_pass_args vbuffPassArgs = {
 		.depthTarget	= depthTarget,
-		.indexBuff 		= megaGpuGeometryBuff,
+		.indexBuff 		= cullingPass.mergedMltIndexBuff,
 		.indexType 		= VK_INDEX_TYPE_UINT8,
-		.drawCmds		= cullingPass.drawCmds,
-		.drawData		= cullingPass.drawData,
-		.drawCount		= cullingPass.drawCounter,
+		.drawCmds		= cullingPass.mltDrawsBuff,
+		.drawData       = cullingPass.visibleMeshlets,
+	    .drawCount      = cullingPass.visibleMeshletsCounter,
 		.camIdx			= 0
 	};
 

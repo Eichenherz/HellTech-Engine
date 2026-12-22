@@ -10,7 +10,7 @@ groupshared u32                 lds_WgOffset;
 groupshared u32                 lds_WgMltTotalCount;
 
 groupshared visible_instance    lds_WgVisInst[ WG_SIZE ];
-groupshared u32                 ldslds_WgPerLaneMltOffset[ WG_SIZE ];
+groupshared u32                 lds_WgPerLaneMltOffset[ WG_SIZE ];
 
 groupshared u32                 lds_WaveOffsets[ WG_SIZE / 32 ]; // TODO: don't hadrcode
 
@@ -30,7 +30,7 @@ u32 FindSrcLane( groupshared u32 lds_ThreadOffsets[ N ], u32 slotIdx )
 // TODO: revisit this
 [numthreads( WG_SIZE, 1, 1 )]
 [shader( "compute" )]
-void ExpandDrawsCsMain( u32x3 globalDispatchID : SV_DispatchThreadID, u32 groupFlatIdx : SV_GroupIndex )
+void ExpandSurfacesCsMain( u32x3 globalDispatchID : SV_DispatchThreadID, u32 groupFlatIdx : SV_GroupIndex )
 {
 	if( 0 == groupFlatIdx )
 	{
@@ -71,7 +71,7 @@ void ExpandDrawsCsMain( u32x3 globalDispatchID : SV_DispatchThreadID, u32 groupF
     GroupMemoryBarrierWithGroupSync();
 
 
-    ldslds_WgPerLaneMltOffset[ groupFlatIdx ] = lds_WaveOffsets[ groupFlatIdx / WaveGetLaneCount() ] + laneMltOffset;
+    lds_WgPerLaneMltOffset[ groupFlatIdx ] = lds_WaveOffsets[ groupFlatIdx / WaveGetLaneCount() ] + laneMltOffset;
     GroupMemoryBarrierWithGroupSync();
 
 	// NOTE: coop write
@@ -80,20 +80,19 @@ void ExpandDrawsCsMain( u32x3 globalDispatchID : SV_DispatchThreadID, u32 groupF
 	{
 	    // NOTE: each lane will find it's `source` lane by upper_bound on the per lane offsets
 	    // i.e: offsets [ 0 3 3 5 ], slot 4 -> last offset <= 4 is offsets[ 2 ] -> srcLaneId = 2
-	    u32 srcLaneId = FindSrcLane( ldslds_WgPerLaneMltOffset, wgOutSlotId );
-	    u32 localMlt = wgOutSlotId - ldslds_WgPerLaneMltOffset[ srcLaneId ];
+	    u32 srcLaneId   = FindSrcLane( lds_WgPerLaneMltOffset, wgOutSlotId );
+	    u32 localMlt    = wgOutSlotId - lds_WgPerLaneMltOffset[ srcLaneId ];
 
         visible_instance visInst = lds_WgVisInst[ srcLaneId ];
-        u32 globalMltId = visInst.meshletOffset + localMlt;
 
-        meshlet_cull_wok_item mltWorkItem = {
-            visInst.meshPayloadStartInBytes,
+        meshlet_work_item mltWorkItem = {
+            visInst.surfFirstByteOffset_4GB,
             visInst.instId,
             visInst.lodIdx,
-            globalMltId
+            localMlt
         };
 
         u32 globalSlotIdx = lds_WgOffset + wgOutSlotId;
-        device_ptr<meshlet_cull_wok_item>( pushBlock.mltToTestAddr ).Store( globalSlotIdx, mltWorkItem );
+        device_ptr<meshlet_work_item>( pushBlock.mltToTestAddr ).Store( globalSlotIdx, mltWorkItem );
 	}
 }

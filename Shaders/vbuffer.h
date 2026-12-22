@@ -1,14 +1,14 @@
 #pragma once
 
-#ifndef __HELLTECH_VBUFFER_H__
-#define __HELLTECH_VBUFFER_H__
+#ifndef HELLTECH_V_BUFFER_H
+#define HELLTECH_V_BUFFER_H
 
-#include "../HtLib/ht_renderer_types.h"
+#include "ht_renderer_types.h"
 
 struct vbuffer_vs_out
 {
     float4              pos             : SV_Position;
-    nointerpolation u32 globalMltIdx    : TEXCOORD0;
+    nointerpolation u32 localMltIdx     : TEXCOORD0;
     nointerpolation u32 globalInstIdx   : TEXCOORD1;
     nointerpolation u32 lodIdx          : TEXCOORD2;
 };
@@ -20,8 +20,8 @@ struct vbuffer_ps_out
 
 struct vbuffer_pixel
 {
-    u32 mltId   : 25;
-    u32 triId   : 7; // local to the cluster
+    u32 mltId   : 25;   // local to surface's lod
+    u32 triId   : 7;    // local to the cluster
     u32 instId  : 26;
     u32 lodId   : 6;
 };
@@ -44,4 +44,4 @@ vbuffer_pixel VBufferUnpackPixel( u32x2 packed )
 
 bool VBufferIsValidPixel( u32x2 vbuffPixel ) { return all( ~0u != vbuffPixel ); }
 
-#endif //!__HELLTECH_VBUFFER_H__
+#endif //!HELLTECH_V_BUFFER_H

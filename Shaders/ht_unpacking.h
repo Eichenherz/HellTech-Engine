@@ -3,7 +3,7 @@
 #ifndef HELLTECH_HT_UNPACKING_H
 #define HELLTECH_HT_UNPACKING_H
 
-#include "../HtLib/ht_renderer_types.h"
+#include "ht_renderer_types.h"
 #include "ht_hlsl_lang.h"
 #include "ht_hlsl_math.h"
 
@@ -75,10 +75,10 @@ u32x3 FetchTriangleIndicesFromMegaBuff( in device_ptr<u32> localPayload, u64 tri
     return unpack_u8u32( u32( raw & 0x00FFFFFF ) ).xyz;
 }
 
-u32 UnpackFromBitstream( in device_ptr<u32> localPayload, in u32 bitDepth, in u32 bitOffsetInMltPayload )
+u32 UnpackFromBitstream( in device_ptr<u32> localPayload, in u32 bitDepth, in u32 offsetFirstBit )
 {
-    u32 bucketIdx       = bitOffsetInMltPayload >> 5;
-    u32 bitIdxInBucket  = bitOffsetInMltPayload & 31;
+    u32 bucketIdx       = offsetFirstBit >> 5;
+    u32 bitIdxInBucket  = offsetFirstBit & 31;
 
     u32 w0 = localPayload[ bucketIdx ];
     u32 w1 = localPayload[ bucketIdx + 1 ];
@@ -92,20 +92,18 @@ u32 UnpackFromBitstream( in device_ptr<u32> localPayload, in u32 bitDepth, in u3
     return ( lo | hi ) & mask;
 }
 
-float3 DecodeVertexFromMegaBuff( in gpu_meshlet mlt, in device_ptr<u32> localPayload, in u32 vtxId )
+float3 DecodeVertexFromMegaBuff( in gpu_mlt mlt, in device_ptr<u32> localPayload, in u32 vtxId )
 {
-    u32x4 xyz_Grid_BitDepth = unpack_u8u32( mlt.packed8888_XYZ_Grid_BitDepth );
-
-    u32 bitsPerVtx = xyz_Grid_BitDepth.x + xyz_Grid_BitDepth.y + xyz_Grid_BitDepth.z;
+    u32 bitsPerVtx = mlt.bitDepth.x + mlt.bitDepth.y + mlt.bitDepth.z;
     u32 vtxBase    = vtxId * bitsPerVtx;
 
-    u32 x = UnpackFromBitstream( localPayload, xyz_Grid_BitDepth.x, vtxBase );
-    u32 y = UnpackFromBitstream( localPayload, xyz_Grid_BitDepth.y,
-        vtxBase + xyz_Grid_BitDepth.x );
-    u32 z = UnpackFromBitstream( localPayload, xyz_Grid_BitDepth.z,
-        vtxBase + xyz_Grid_BitDepth.x + xyz_Grid_BitDepth.y );
+    u32 x = UnpackFromBitstream( localPayload, mlt.bitDepth.x, vtxBase );
+    u32 y = UnpackFromBitstream( localPayload, mlt.bitDepth.y,
+        vtxBase + mlt.bitDepth.x );
+    u32 z = UnpackFromBitstream( localPayload, mlt.bitDepth.z,
+        vtxBase + mlt.bitDepth.x + mlt.bitDepth.y );
 
-    i32x3 exp = i32x3( -xyz_Grid_BitDepth.w, -xyz_Grid_BitDepth.w, -xyz_Grid_BitDepth.w );
+    i32x3 exp = i32x3( -mlt.gridResInBits, -mlt.gridResInBits, -mlt.gridResInBits );
     return ldexp( float3( x, y, z ), exp ) + mlt.aabbMin;
 }
 

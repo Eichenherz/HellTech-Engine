@@ -14,20 +14,22 @@ meshlet_vs_out MeshletPassVsMain(
     [[vk::builtin( "DrawIndex" )]]
     in u32 drawId   : DRAW_ID
 ) {
-    draw_meshlet_cmd_data drawData = device_ptr<draw_meshlet_cmd_data>( pushBlock.drawDataAddr )[ drawId ];
+    meshlet_work_item mltDrawData = device_ptr<meshlet_work_item>( pushBlock.drawDataAddr )[ drawId ];
 
-    gpu_instance inst = device_ptr<gpu_instance>( g_GlobalData.instAddr )[ drawData.globalInstId ];
+    gpu_instance inst = device_ptr<gpu_instance>( g_GlobalData.instAddr )[ mltDrawData.instId ];
     view_data cam = device_ptr<view_data>( g_GlobalData.viewsAddr )[ pushBlock.camIdx ];
 
-    gpu_meshlet mlt = device_ptr<gpu_meshlet>( g_GlobalData.mltAddr )[ drawData.globalMltId ];
-    u64 localPayloadAddr = g_GlobalData.pldAddr + drawData.meshPayloadStartInBytes + mlt.offsetInPayload;
-    float3 pos = DecodeVertexFromMegaBuff( mlt, device_ptr<u32>( localPayloadAddr ), vtxID );
+    u64 mltDataAddr = g_GlobalData.geomDataAddr + mltDrawData.surfFirstByteOffset_4GB;
+    gpu_pkd_mlt thisPkdMlt = device_ptr<gpu_pkd_mlt>( mltDataAddr )[ mltDrawData.mltIdSurfLocal ];
+    gpu_mlt currMltDraw = HtUnpackGpuMeshlet( thisPkdMlt );
 
-    u32x2 mltVtxStreamSizes = GPUMeshletComputeVtxStreamSizes( mlt );
-    u64 normalsOffset = drawData.meshPayloadStartInBytes + mlt.offsetInPayload + mltVtxStreamSizes.x;
-    oct16x2 encN = device_ptr<oct16x2>( g_GlobalData.pldAddr + normalsOffset )[ vtxID ];
+    u64 posStreamAddr = mltDataAddr + HtGetMltPosStreamFirstByte_Rel( currMltDraw );
+    float3 pos = DecodeVertexFromMegaBuff( currMltDraw, device_ptr<u32>( posStreamAddr ), vtxID );
 
-    float3 n = DecodeOctaNormal( float2( RestoreSign( encN & 0xffff, 16 ), RestoreSign( encN >> 16, 16 ) ) / 32767.0f );
+    u64 attrStreamAddr = mltDataAddr + HtGetMltAttrStreamFirstByte_Rel( currMltDraw );
+    oct16x2 encN = device_ptr<oct16x2>( attrStreamAddr )[ vtxID ];
+
+    float3 n = DecodeOctaNormal( UnpackSnorm2x16( encN ) );
     //float3 t = DecodeTanFromAngle( n, tbn.tanAngle );
 
     meshlet_vs_out vsOut = ( meshlet_vs_out ) 0;

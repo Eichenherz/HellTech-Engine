@@ -12,20 +12,23 @@ vbuffer_vs_out VBufferVsMain(
     [[vk::builtin("DrawIndex")]]
     in u32 drawId   : DRAW_ID
 ) {
-    draw_meshlet_cmd_data drawData = device_ptr<draw_meshlet_cmd_data>( pushBlock.drawDataAddr )[ drawId ];
+    meshlet_work_item   mltDrawData     = device_ptr<meshlet_work_item>( pushBlock.mltDrawAddr )[ drawId ];
+    u64                 mltDataAddr     = g_GlobalData.geomDataAddr + mltDrawData.surfFirstByteOffset_4GB;
+    gpu_pkd_mlt         thisPkdMlt      = device_ptr<gpu_pkd_mlt>( mltDataAddr )[ mltDrawData.mltIdSurfLocal ];
+    gpu_mlt             currMltDraw     = HtUnpackGpuMeshlet( thisPkdMlt );
 
-    gpu_meshlet mlt = device_ptr<gpu_meshlet>( g_GlobalData.mltAddr )[ drawData.globalMltId ];
-    u64 localPayloadAddr = g_GlobalData.pldAddr + drawData.meshPayloadStartInBytes + mlt.offsetInPayload;
-    float3 pos = DecodeVertexFromMegaBuff( mlt, device_ptr<u32>( localPayloadAddr ), vtxID );
+    u64                 posStreamAddr   = mltDataAddr + HtGetMltPosStreamFirstByte_Rel( currMltDraw );
+    float3              pos             = DecodeVertexFromMegaBuff( currMltDraw, device_ptr<u32>( posStreamAddr ), vtxID );
 
-    gpu_instance    inst    = device_ptr<gpu_instance>( g_GlobalData.instAddr )[ drawData.globalInstId ];
-    view_data       cam     = device_ptr<view_data>( g_GlobalData.viewsAddr )[ pushBlock.camIdx ];
+    gpu_instance        inst            = device_ptr<gpu_instance>( g_GlobalData.instAddr )[ mltDrawData.instId ];
+    view_data           cam             = device_ptr<view_data>( g_GlobalData.viewsAddr )[ pushBlock.camIdx ];
+
 
     vbuffer_vs_out  vsOut   = {
         mul( float4( pos, 1.0f ), mul( f4x3_To_f4x4_Affine( inst.toWorld ), cam.mainViewProj ) ),
-        drawData.globalMltId,
-        drawData.globalInstId,
-        drawData.lodIdx
+        mltDrawData.mltIdSurfLocal,
+        mltDrawData.instId,
+        mltDrawData.lodIdx
     };
     return vsOut;
 }
