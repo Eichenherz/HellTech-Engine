@@ -1642,11 +1642,9 @@ struct renderer_context final : renderer_interface
 
 	vk_buffer                                       ownedStagingBuff;
 
-    vk_buffer                                       megaGpuPayloadBuff;
-	vk_buffer                                       megaGpuMeshletBuff;
+    vk_buffer                                       megaGpuGeometryBuff;
 
-    offset_allocator_t						        meshletAllocator;
-    offset_allocator_t						        payloadAllocator;
+    offset_allocator_t						        geometryAllocator;
 
 	vk_buffer								        globalData;
 
@@ -1677,9 +1675,11 @@ struct renderer_context final : renderer_interface
 	    return VkGetTimelineSemaValue( pVkCtx->device, pVkCtx->copyQueue.timelineSema ) >=
 	        SysAtomicRead64<sys_fence_t::ACQ>( hJobDoneSignal );
 	}
-	HSURF32         AllocSurfSlot( const hpk_surf_desc& hpkSurf ) override;
-	void            UploadMeshes( atomic_u64* hJobDoneSignal, std::span<const surf_upload_req> meshAssets,
-	                                void* diskAssetStore, linear_arena& arena ) override;
+	ht_lod_alloc_t  AllocMeshletsMem( u64 byteCountMltHeaders, u64 byteCountPayload ) override
+	{
+	    return geometryAllocator.Alloc( ( u32 )( byteCountMltHeaders + byteCountPayload ) );
+	}
+	void            UploadMeshes( atomic_u64* hJobDoneSignal, std::span<const dma_req> dmaReqs, linear_arena& arena ) override;
 
 	void            HostFrames( const frame_data& frameData, linear_arena& scratchArena, gpu_data& gpuData ) override;
 
@@ -1753,24 +1753,16 @@ void renderer_context::InitBackend( u64 hInst, u64 hWnd )
 		.memProps	    = buffer_mem_props::STAGING
 	} );
 
-    megaGpuPayloadBuff = pVkCtx->CreateBuffer( {
-        .name			= "MegaGpuPayloadBuff",
-        .usageFlags		= buffer_usage::STORAGE | buffer_usage::XFER_DST | buffer_usage::BDA | buffer_usage::INDEX,
+    using enum buffer_usage;
+    megaGpuGeometryBuff = pVkCtx->CreateBuffer( {
+        .name			= "MegaGpuGeometryBuff",
+        .usageFlags		= STORAGE | XFER_DST | BDA | INDEX,
         .sharingMode    = VK_SHARING_MODE_CONCURRENT,
-        .szInBytes	    = MAX_PAYLOAD_SZ_IN_BYTES,
+        .szInBytes	    = MAX_PAYLOAD_SZ_IN_BYTES + MAX_MESHLETS_IN_SCENE * sizeof( gpu_pkd_mlt ),
         .memProps		= buffer_mem_props::GPU_ONLY,
     } );
 
-	megaGpuMeshletBuff = pVkCtx->CreateBuffer( {
-		.name			= "MegaGpuMeshletBuff",
-		.usageFlags		= buffer_usage::STORAGE | buffer_usage::XFER_DST | buffer_usage::BDA,
-	    .sharingMode    = VK_SHARING_MODE_CONCURRENT,
-		.szInBytes	    = MAX_MESHLETS_IN_SCENE * sizeof( gpu_meshlet ),
-		.memProps		= buffer_mem_props::GPU_ONLY,
-	} );
-
-    meshletAllocator = offset_allocator_t{ ( u32 ) megaGpuMeshletBuff.sizeInBytes };
-    payloadAllocator = offset_allocator_t{ ( u32 ) megaGpuPayloadBuff.sizeInBytes };
+    geometryAllocator = offset_allocator_t{ ( u32 ) megaGpuGeometryBuff.sizeInBytes };
 
 	// TODO: move
 	VkSamplerCreateInfo samplerCreateInfo = {
@@ -1799,95 +1791,56 @@ void renderer_context::InitBackend( u64 hInst, u64 hWnd )
 	}
 }
 
-HSURF32 renderer_context::AllocSurfSlot( const hpk_surf_desc& hpkSurf )
-{
-    /*
-    const u64 lodIdx = 0;
-    const hpk_lod_desc& hpkLodLevel = hpkSurf.lods[ lodIdx ];
 
-    ht_lod_alloc_t lodAllocs[ MAX_LOD_LEVELS_COUNT ] = {};
-    std::memset( lodAllocs, 0, BYTE_COUNT( lodAllocs ) );
-    lodAllocs[ lodIdx ] = {
-        .meshlets   = meshletAllocator.Alloc( ( u32 ) ( hpkLodLevel.mltCount * sizeof( gpu_meshlet ) ) ),
-        .payload    = payloadAllocator.Alloc( ( u32 ) hpkLodLevel.payloadSize )
-    };
-
-    // TODO: move in the offset allocator and type it ?
-    HT_ASSERT( !( lodAllocs[ lodIdx ].meshlets.offset % sizeof( gpu_meshlet ) ) );
-
-    ht_mesh_alloc meshAlloc = {
-        .hLodAllocs = { lodAllocs[ 0 ], lodAllocs[ 1 ], lodAllocs[ 2 ], lodAllocs[ 3 ] }
-    };
-
-    gpu_pkd_surface pkdSurf = {
-        .lod3Err    = hpkSurf.lod3Errs,
-        .aabbMin    = hpkSurf.aabbMin,
-        .aabbMax    = hpkSurf.aabbMax,
-
-    };
-
-    .lods       = {
-        gpu_mesh_lod{
-            .payloadStartInBytes    = meshAlloc.hLodAllocs[ 0 ].payload.offset,
-            .firstMlt               = meshAlloc.hLodAllocs[ 0 ].meshlets.offset / ( u32 ) sizeof( gpu_meshlet ),
-            .mltCount               = ( 0 == lodIdx ) ? ( u32 ) hpkLodLevel.mltCount : 0u
-        },
-        gpu_mesh_lod{
-            .payloadStartInBytes    = meshAlloc.hLodAllocs[ 1 ].payload.offset,
-            .firstMlt               = meshAlloc.hLodAllocs[ 1 ].meshlets.offset / ( u32 ) sizeof( gpu_meshlet ),
-            .mltCount               = ( 1 == lodIdx ) ? ( u32 ) hpkLodLevel.mltCount : 0u
-        },
-        gpu_mesh_lod{},
-        gpu_mesh_lod{}
-    }
-    */
-	return {}; //surfTable.push_entry( meshAlloc, pkdSurf );
-}
-
-// NOTE: we are keeping all baked stuff relative so now, when uploading, we assign new offsets at the lod level
+// NOTE: we're hardcoding the src and dst buffs for now
 void renderer_context::UploadMeshes(
-	atomic_u64*					        hJobDoneSignal,
-	std::span<const surf_upload_req>	meshUploadReqs,
-	void*                               diskAssetStore,
-	linear_arena&						arena
+	atomic_u64*                 hJobDoneSignal,
+	std::span<const dma_req>	dmaReqs,
+	linear_arena&               arena
 ) {
-    /*
-	auto    tempArena       = scoped_arena{ arena };
+	auto        memScope    = scoped_arena{ arena };
 
-    auto    stagingBuff     = borrowed_array{ HostView( ownedStagingBuff ) };
+    u64 vkRegsCount = 0;
+    for( const dma_req& dmaReq : dmaReqs )
+    {
+        vkRegsCount += ( dmaReq.rawSize + ( 64 * KB ) - 1 ) / ( 64 * KB );
+    }
 
-    u64     uploadsCount    = MAX_LOD_LEVELS_COUNT * std::size( meshUploadReqs );
-	auto    mltRegionCopies = borrowed_array{ ArenaNewArray<VkBufferCopy2>( tempArena, uploadsCount ) };
-    auto    pldRegionCopies = borrowed_array{ ArenaNewArray<VkBufferCopy2>( tempArena, uploadsCount ) };
+	auto regions = borrowed_array{ ArenaNewArray<VkDecompressMemoryRegionNV>( memScope, vkRegsCount ) };
 
-	for( const mesh_upload_req& meshUpload : meshUploadReqs )
+    for( const dma_req& dmaReq : dmaReqs )
 	{
-	    const u64 lodIdx = meshUpload.hpSurf.lods[ 1 ].mltCount ? 1 : 0;
-	    const ht_lod_alloc& hLodAlloc = meshTable.get<ht_mesh_alloc>( meshUpload.hGpuMesh ).hLodAllocs[ lodIdx ];
-	    const hpk_lod_desc& hpkLod = meshUpload.hpSurf.lods[ lodIdx ];
-	    u64 mltSzInBytes = hpkLod.mltCount * sizeof( gpu_meshlet );
+        auto compSizes = std::span{ ( const u32* ) &HostView( ownedStagingBuff )[ dmaReq.srcFirstByte ],
+            ( dmaReq.rawSize + ( 64 * KB ) - 1 ) / ( 64 * KB ) };
 
-	    u64 mltStagingOffset = std::size( stagingBuff );
-	    stagingBuff.append_range( meshUpload.srcData );
-	    u64 pldStagingOffset = mltStagingOffset + mltSzInBytes;
+        u64 srcAddr     = ownedStagingBuff.devicePointer + dmaReq.srcFirstByte + HtRangeSizeInBytes( compSizes );
+        u64 vkRegSize   = 0;
+        for( u32 compSize : compSizes )
+        {
+            regions.push_back( {
+                .srcAddress             = srcAddr,
+                .dstAddress             = megaGpuGeometryBuff.devicePointer + dmaReq.dstFirstByte + vkRegSize,
+                .compressedSize         = compSize,
+                .decompressedSize       = std::min<u64>( 64 * KB, dmaReq.rawSize - vkRegSize ),
+                .decompressionMethod    = VK_MEMORY_DECOMPRESSION_METHOD_GDEFLATE_1_0_BIT_NV
+            } );
 
-	    mltRegionCopies.push_back( MakeVkBufferCopy2( mltStagingOffset,
-	        hLodAlloc.meshlets.offset, mltSzInBytes ) );
-	    pldRegionCopies.push_back( MakeVkBufferCopy2( pldStagingOffset,
-	        hLodAlloc.payload.offset, hpkLod.payloadSize ) );
+            srcAddr     += compSize;
+            vkRegSize   += 64 * KB;
+        }
 	}
 
-	vk_command_buffer copyCmdBuff = pVkCtx->AllocateCmdBufferForQueue( vk_queue_t::COPY );
+	vk_command_buffer cmdBuff = pVkCtx->AllocateCmdBufferForQueue( vk_queue_t::COMP );
 
-	copyCmdBuff.CmdBeginCmdBuffer();
+	cmdBuff.CmdBeginCmdBuffer();
 
-	copyCmdBuff.CmdCopyBuffer( ownedStagingBuff, megaGpuMeshletBuff, mltRegionCopies );
-	copyCmdBuff.CmdCopyBuffer( ownedStagingBuff, megaGpuPayloadBuff, pldRegionCopies );
+	cmdBuff.CmdDecompressMem( regions );
+	cmdBuff.CmdBarrier( HT_SYNC_EXEC_MASK_ALL, HT_SYNC_EXEC_MASK_ALL,
+	    HT_SYNC_CACHE_FLUSH_MASK_ALL, HT_SYNC_CACHE_INVAL_MASK_ALL );
 
-	copyCmdBuff.CmdEndCmdBuffer();
+	cmdBuff.CmdEndCmdBuffer();
 
-	SysAtomicWrite64<sys_fence_t::REL>( hJobDoneSignal, pVkCtx->QueueSubmit( pVkCtx->copyQueue, copyCmdBuff ) );
-	*/
+	SysAtomicWrite64<sys_fence_t::REL>( hJobDoneSignal, pVkCtx->QueueSubmit( pVkCtx->copyQueue, cmdBuff ) );
 }
 
 void renderer_context::HostFrames( const frame_data& frameData, linear_arena& scratchArena, gpu_data& gpuData )
@@ -1949,8 +1902,7 @@ void renderer_context::HostFrames( const frame_data& frameData, linear_arena& sc
 
     global_data& refGlobalData = ( ( global_data* ) globalData.hostVisible )[ currentFIFIdx ];
     refGlobalData = {
-        .mltAddr		= megaGpuMeshletBuff.devicePointer,
-        .pldAddr		= megaGpuPayloadBuff.devicePointer,
+        .mltAddr		= megaGpuGeometryBuff.devicePointer,
         .meshDescAddr   = thisVFrame.gpuSurfTable.devicePointer,
         .meshRefAddr    = thisVFrame.gpuSurfRefs.devicePointer,
         .instAddr       = thisVFrame.gpuInstances.devicePointer,
@@ -1980,7 +1932,7 @@ void renderer_context::HostFrames( const frame_data& frameData, linear_arena& sc
 
 	const vbuffer_pass_args vbuffPassArgs = {
 		.depthTarget	= depthTarget,
-		.indexBuff 		= megaGpuPayloadBuff,
+		.indexBuff 		= megaGpuGeometryBuff,
 		.indexType 		= VK_INDEX_TYPE_UINT8,
 		.drawCmds		= cullingPass.drawCmds,
 		.drawData		= cullingPass.drawData,

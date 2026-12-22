@@ -315,12 +315,16 @@ static vk_device VkMakeDevice( VkInstance vkInst, VkSurfaceKHR vkSurf )
 		VK_KHR_PRESENT_WAIT_EXTENSION_NAME,
 
 		VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
-	    
+		VK_KHR_MAINTENANCE_5_EXTENSION_NAME,
+		VK_KHR_MAINTENANCE_6_EXTENSION_NAME,
+
 		VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME,
 
 		VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME,
 		VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME,
 		VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME,
+
+		VK_NV_MEMORY_DECOMPRESSION_EXTENSION_NAME,
 
 	    // NOTE: render doc doesn't support VK_EXT_external_memory_host
 	    //VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME
@@ -337,10 +341,10 @@ static vk_device VkMakeDevice( VkInstance vkInst, VkSurfaceKHR vkSurf )
 	// NOTE: render doc doesn't support VK_EXT_external_memory_host
 	//VkPhysicalDeviceExternalMemoryHostPropertiesEXT extMemHostProps =
 	//{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT };
-	VkPhysicalDeviceHostImageCopyProperties hostImgCopyProps =
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_IMAGE_COPY_PROPERTIES/*, &extMemHostProps*/ };
+	VkPhysicalDeviceMemoryDecompressionPropertiesNV memDecompProps =
+	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_DECOMPRESSION_PROPERTIES_NV };
 	VkPhysicalDeviceSubgroupProperties waveProps =
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, &hostImgCopyProps };
+	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, &memDecompProps };
 	VkPhysicalDeviceVulkan14Properties gpuProps14 = 
 	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_PROPERTIES, &waveProps };
 	VkPhysicalDeviceVulkan13Properties gpuProps13 = 
@@ -351,8 +355,10 @@ static vk_device VkMakeDevice( VkInstance vkInst, VkSurfaceKHR vkSurf )
 	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES, &gpuProps12 };
 	VkPhysicalDeviceProperties2 gpuProps2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &gpuProps11 };
 
+	VkPhysicalDeviceMemoryDecompressionFeaturesNV memDecompFeatures =
+	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_DECOMPRESSION_FEATURES_NV };
 	VkPhysicalDevicePresentWaitFeaturesKHR presentWaitFeatures =
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR };
+	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, &memDecompFeatures };
 	VkPhysicalDevicePresentIdFeaturesKHR presentIdFeatures =
 	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, &presentWaitFeatures };
 	VkPhysicalDeviceExtendedDynamicStateFeaturesEXT extDynamicStateFeatures =
@@ -619,7 +625,7 @@ vk_context VkMakeContext( uintptr_t hInst, uintptr_t hWnd, const vk_renderer_con
 		.descBindingSlots		= MOV( bindingSlots ),
 	    .descPendingUpdates     = borrowed_array{ ArenaNewArray<vk_descriptor_write>( *pPersistentArena, 1'000 ) },
 		.gfxQueue				= VkCreateQueue<vk_queue_t::GFX>( vkDevice.logical, vkDevice.gfxQueueFamIdx ),
-		.copyQueue				= VkCreateQueue<vk_queue_t::COMP>( vkDevice.logical, vkDevice.transferQueueFamIdx ),
+		.copyQueue				= VkCreateQueue<vk_queue_t::COMP>( vkDevice.logical, vkDevice.computeQueueFamIdx ),
 		.gpuFrameTimeline		= vk_timeline{
 		    .sema               = VkMakeSemaphore( vkDevice.logical, 0, "TimelineSema_GPUFrame" ),
 		    .submitsIssuedCount = 0
@@ -648,7 +654,7 @@ vk_buffer vk_context::CreateBuffer( const buffer_info& buffInfo )
     u32 queueFamIdxCount[] = { gfxQueue.familyIdx, copyQueue.familyIdx };
     bool isVkConcurrentRsc = VK_SHARING_MODE_CONCURRENT == buffInfo.sharingMode;
 
-	VkBufferCreateInfo bufferCreateInfo = { 
+	VkBufferCreateInfo bufferCreateInfo = {
 		.sType			        = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
 		.size			        = buffInfo.szInBytes,
 		.usage			        = ( VkBufferUsageFlags ) buffInfo.usageFlags,
@@ -1188,7 +1194,8 @@ inline vk_queue* VkContextGetQueueByType( vk_context& ctx, vk_queue_t queueType 
 	switch( queueType )
 	{
 		case vk_queue_t::GFX:   return &ctx.gfxQueue;
-		case vk_queue_t::COPY:  return &ctx.copyQueue;
+		case vk_queue_t::COMP:  return &ctx.copyQueue;
+	    //case vk_queue_t::COPY:  return &ctx.copyQueue;
 	}
 
     HT_ASSERT( 0 && "Invalid queue type !" );

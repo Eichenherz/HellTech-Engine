@@ -193,6 +193,7 @@ struct batch_desc
 struct ht_batch_streamer
 {
     static constexpr u64 N_SLOTS = 256;
+    static_assert( IsPowOf2( N_SLOTS ) );
 
     io_queue<>      diskQueue           = {};
 
@@ -365,7 +366,15 @@ void helltech::UploadAssets( linear_arena& scratchpadArena )
     {
         auto memScope = scoped_arena{ *arena };
 
-        auto surfUploads = borrowed_array{ ArenaNewArray<surf_upload_req>( *arena, std::size( nodes ) ) };
+        // TODO: bleah this is disgusting
+        std::span<u8> surfMem = g_pVirtualAllocator->AllocVirtualBlock(
+            std::max<u64>( std::size( nodes ) * sizeof( surf_upload_req ), BLOCK_SZ_IN_BYTES ),
+            HtCurrentThreadIdx() );
+        auto surfUploads = borrowed_array{ std::span{ ( surf_upload_req* ) &surfMem[ 0 ], std::size( nodes ) } };
+
+        auto dmaReqs = borrowed_array{ ArenaNewArray<dma_req>( *arena, std::size( nodes ) ) };
+
+        // NOTE: for now the nodes and surfaces are 1 : 1
         for( const gpu_instance& node : nodes )
         {
             // TODO: wanna to sync this somehow when we get more threads working on uploads
@@ -373,37 +382,49 @@ void helltech::UploadAssets( linear_arena& scratchpadArena )
 
             const hpk_surf_desc& hpkSurf = surfDescSpan[ node.surfIdx ];
 
-            gpuPkdSurfaces[ node.surfIdx ] = {
-                .lod3Err = hpkSurf.lod3Errs,
-                .aabbMin = hpkSurf.aabbMin,
-                .aabbMax = hpkSurf.aabbMax,
+            // NOTE: for now we only need to upload lod 0 as we're testing stuff out
+            const hpk_lod_desc& hpkLodLevel = hpkSurf.lods[ 0 ];
+            ht_lod_alloc_t lodAlloc = pRenderer->AllocMeshletsMem(
+                hpkLodLevel.byteCountMltHeaders, hpkLodLevel.byteCountPayload );
+
+            gpu_surf_lod lod = {
+                .firstByteOffset_4GB = lodAlloc.offset,
+                .byteCountMltHeaders = ( u32 ) hpkLodLevel.byteCountMltHeaders
             };
 
+            std::span<u8> dmaMem = AllocMemFromRing( *g_pHtBatchStreamer, hpkLodLevel.byteCountCompressed );
 
-            const hpk_lod_desc& hpkLodLevel = hpkSurf.lods[ 0 ];
+            HT_ASSERT( !g_pHtBatchStreamer->diskQueue.TryEnqueue( hpkLodLevel.firstByteOffset_64GB,
+                hpkLodLevel.byteCountCompressed, dmaMem, nullptr ) );
 
-            //u64 payloadRawSizeBytes = hpkLodLevel.byteCountMltHeaders + hpkLodLevel.byteCountPayload;
-            //std::span<u8> pMem = g_pVirtualAllocator->AllocVirtualBlock( payloadRawSizeBytes, HtCurrentThreadIdx() );
-            //io_queue_error ioErr = g_pIOQueue->TryEnqueue( hpkLodLevel.firstByteOffset_64GB,
-            //    hpkLodLevel.byteCountCompressed, pMem );
+           surfUploads.push_back( {
+               .htSurf  = gpu_pkd_surface{
+                   .lod3Err = hpkSurf.lod3Errs,
+                   .aabbMin = hpkSurf.aabbMin,
+                   .aabbMax = hpkSurf.aabbMax,
+                   .lods    = { lod }
+               },
+               .nodeIdx = node.surfIdx,
+               .hAlloc  = { lodAlloc }
+           } );
 
-            //HT_ASSERT( !ioErr );
-
-           //surfUploads.push_back( {
-           //    .hpkSurd    = surfDescSpan[ node.surfIdx ],
-           //    .srcData    = ioReadRes.srcData,
-           //    .hGpuSurf   = cpuSurfRefs[ node.surfIdx ] = pRenderer->AllocSurfSlot( hpkSurf )
-           //} );
-
-
+            dmaReqs.push_back( {
+                .srcFirstByte   = ( u64 )( &dmaMem[ 0 ] - &g_pHtBatchStreamer->deviceDMABuff[ 0 ] ),
+                .dstFirstByte   = lodAlloc.offset,
+                .compSize       = hpkLodLevel.byteCountCompressed,
+                .rawSize        = u32( hpkLodLevel.byteCountMltHeaders + hpkLodLevel.byteCountPayload )
+            } );
         }
 
-        //u64 currentBatchId = g_pIOQueue->Submit();
-        //while( g_pIOQueue->TryDrainCompletions() <= currentBatchId )
-        //{
-        //    _mm_pause();
-        //}
-        //pRenderer->UploadMeshes( &pJob->hUploadDoneSignal, meshUploads, diskAssetStore, *arena );
+        HT_ASSERT( !g_pHtBatchStreamer->diskQueue.Submit() );
+
+        for( u64 cmpReqs = 0; cmpReqs < std::size( nodes ); )
+        {
+            cmpReqs += g_pHtBatchStreamer->diskQueue.TryDrainCompletions();
+            SysThreadSleep( 5 );
+        }
+
+        pRenderer->UploadMeshes( &pJob->hUploadDoneSignal, dmaReqs, *arena );
     } );
 
 }
@@ -494,7 +515,7 @@ void helltech::RunLoop( double elapsedTime, bool isRunning, linear_arena& scratc
 
 	frame_data frameData = {
 		.views 			= views,
-		.instances 		= drawables,
+		.instances 		= {},//drawables,
 	    //.cpuSurfRefs    = cpuSurfRefs,
 		.frustMatrix	= frustumMat,
 		.elapsedSeconds = ( float ) elapsedTime,

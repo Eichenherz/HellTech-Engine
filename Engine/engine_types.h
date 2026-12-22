@@ -84,9 +84,17 @@ using HSURF32 = soa_slot_array<ht_surf_alloc, gpu_pkd_surface>::hndl_t;
 
 struct surf_upload_req
 {
-    hpk_surf_desc   hpSurf      = {};
-    std::span<u8>   srcData     = {};
-    HSURF32         hGpuSurf    = {};
+    gpu_pkd_surface htSurf  = {};
+    u64             nodeIdx = 0;
+    ht_surf_alloc   hAlloc  = {};
+};
+
+struct dma_req
+{
+    u64 srcFirstByte    : 32 = 0;
+    u64 dstFirstByte    : 32 = 0;
+    u64 compSize        : 32 = 0;
+    u64 rawSize         : 32 = 0;
 };
 
 struct frame_data

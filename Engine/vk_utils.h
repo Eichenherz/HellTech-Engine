@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef __VK_UTILS_H__
-#define __VK_UTILS_H__
+#ifndef VK_UTILS_H
+#define VK_UTILS_H
 
 #define VK_NO_PROTOTYPES
 #include <vulkan.h>
@@ -253,7 +253,7 @@ HT_FORCEINLINE void VkCheckFormatProperties( VkPhysicalDevice vkGpu, VkImageUsag
 	if( usg & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT ) formatFeatures |= VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT;
 	if( usg & VK_IMAGE_USAGE_TRANSFER_DST_BIT )             formatFeatures |= VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
 	if( usg & VK_IMAGE_USAGE_SAMPLED_BIT )                  formatFeatures |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT;
-	if( usg & VK_IMAGE_USAGE_HOST_TRANSFER_BIT )            formatFeatures |= VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT;
+	//if( usg & VK_IMAGE_USAGE_HOST_TRANSFER_BIT )            formatFeatures |= VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT;
 
 
 	VkFormatProperties3 formatProps3 = { .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3 };
@@ -339,5 +339,5 @@ HT_FORCEINLINE VkDeviceAddress VkGetDevicePtr( VkDevice vkDevice, VkBuffer vkBuf
     return devicePointer;
 }
 
-#endif // !__VK_UTILS_H__
+#endif // !VK_UTILS_H
 

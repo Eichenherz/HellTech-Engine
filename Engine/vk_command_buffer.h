@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef __VK_COMMAND_BUFFER_H__
-#define __VK_COMMAND_BUFFER_H__
+#ifndef VK_COMMAND_BUFFER_H
+#define VK_COMMAND_BUFFER_H
 
 #define VK_NO_PROTOTYPES
 #include <vulkan.h>
@@ -210,7 +210,7 @@ struct vk_command_buffer
 			.size		= size,
 			.pValues	= pData
 		};
-		vkCmdPushConstants2( hndl, &pushConstInfo );
+		vkCmdPushConstants2KHR( hndl, &pushConstInfo );
 	}
 
 	void CmdPushGlobalData( const vk_buffer& buff, u64 offset, u64 size )
@@ -231,7 +231,7 @@ struct vk_command_buffer
 			.descriptorWriteCount   = 1,
 			.pDescriptorWrites      = &write
 		};
-		vkCmdPushDescriptorSet2( hndl, &pushDescInfo );
+		vkCmdPushDescriptorSet2KHR( hndl, &pushDescInfo );
 	}
 
 	template<typename T>
@@ -259,7 +259,7 @@ struct vk_command_buffer
 		i32         		vertexOffset,
 		u32         		firstInstance
 	) {
-		vkCmdBindIndexBuffer2( hndl, idxBuffer.hndl, 0, idxBuffer.sizeInBytes, idxType );
+		vkCmdBindIndexBuffer2KHR( hndl, idxBuffer.hndl, 0, idxBuffer.sizeInBytes, idxType );
 		vkCmdDrawIndexed( hndl, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance );
 	}
 
@@ -272,7 +272,7 @@ struct vk_command_buffer
 	) {
 		const u32 maxDrawCount = u32( drawCmds.sizeInBytes / sizeof( T ) );
 
-		vkCmdBindIndexBuffer2( hndl, idxBuffer.hndl, 0, idxBuffer.sizeInBytes, idxType );
+		vkCmdBindIndexBuffer2KHR( hndl, idxBuffer.hndl, 0, idxBuffer.sizeInBytes, idxType );
 		vkCmdDrawIndexedIndirectCount( hndl, drawCmds.hndl, offsetof( T, cmd ), drawCount.hndl,
 			0, maxDrawCount, sizeof( T ) );
 	}
@@ -288,6 +288,12 @@ struct vk_command_buffer
 		};
 		vkCmdCopyBuffer2( hndl, &cpyInfo );
 	}
+
+    void CmdDecompressMem( std::span<const VkDecompressMemoryRegionNV> decompRegions )
+	{
+	    vkCmdDecompressMemoryNV( hndl, ( u32 ) std::size( decompRegions ), &decompRegions[ 0 ] );
+	}
+
 	// TODO: this is pretty specific
 	void CmdCopyImageSameProps( const vk_image& src, const vk_image& dst )
 	{
@@ -485,4 +491,4 @@ struct vk_command_buffer
 	}
 };
 
-#endif // !__VK_COMMAND_BUFFER_H__
+#endif // !VK_COMMAND_BUFFER_H
