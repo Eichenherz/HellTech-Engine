@@ -634,7 +634,9 @@ u64 SysIoRingSubmit( void* hIORing, u64 waitInMs )
 {
     u32     subsInQueue = 0;
     HRESULT res         = SubmitIoRing( ( HIORING ) hIORing, 0, waitInMs, &subsInQueue );
-    if( IORING_E_COMPLETION_QUEUE_TOO_FULL == res ) return ~0ull;
+    if( IORING_E_SUBMISSION_QUEUE_FULL == res ) return ~0ull;
+    // TODO: might wanna return the IORING_E_COMPLETION_QUEUE_TOO_FULL too !
+    HT_ASSERT( IORING_E_COMPLETION_QUEUE_TOO_FULL != res );
 
     WIN_CHECK( SUCCEEDED( res ) );
 
