@@ -72,7 +72,7 @@ target_include_directories(ThirdPartyIncludes INTERFACE
     ${THIRD_PARTY}/meshoptimizer/src
     ${THIRD_PARTY}/minunit
     ${THIRD_PARTY}/OffsetAllocator
-    ${THIRD_PARTY}/fb_zstd/lib
+    ${THIRD_PARTY}/zxc/include
     ${THIRD_PARTY}/x86-simd-sort/src
     ${THIRD_PARTY}/ittapi/include
     ${THIRD_PARTY}/libdeflate

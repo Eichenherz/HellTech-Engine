@@ -302,15 +302,16 @@ struct hpk_meshopt_simplification
     float           error   = 0.0f;
 };
 
-inline hpk_meshopt_simplification MeshoptSimplifyMesh(
+// NOTE: sparse means we give it a larger pos and attrs buffer than indexed by srcIdxBuff
+inline hpk_meshopt_simplification MeshoptSimplifyMeshSparse(
     std::span<const pkd_fp32x3> pos,
     std::span<const pkd_fp32x3> attrs,
     std::span<const u32>        srcIdxBuff,
     float                       simplificationRatio,
     virtual_arena&              vrtArena
 ) {
-    constexpr u32 meshLodOpts = meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPermissive
-                                        | meshopt_SimplifyPrune | meshopt_SimplifyLockBorder;
+    constexpr u32 meshLodOpts = meshopt_SimplifyErrorAbsolute |
+        meshopt_SimplifyPermissive | meshopt_SimplifyPrune | meshopt_SimplifyLockBorder | meshopt_SimplifySparse;
 
     u64         targetIdxCount  = u64( simplificationRatio * ( float ) std::size( srcIdxBuff ) );
     std::span   lod             = ArenaNewArray<u32>( vrtArena, std::size( srcIdxBuff ) );
@@ -330,10 +331,13 @@ HT_FORCEINLINE u64 MeshoptVtxStreamEncodingSizeBound( const TRIVIAL_RANGE_T auto
     return meshopt_encodeVertexBufferBound( std::size( stream ), sizeof( stream[ 0 ] ) );
 }
 
+constexpr u64 MESHOPT_VTX_ENCODING_LEVEL = 2;
+
 inline std::span<u8> MeshoptEncodeVtxStream( const TRIVIAL_RANGE_T auto& stream, std::span<u8> encBuff )
 {
     u64 encStreamSize = meshopt_encodeVertexBufferLevel( &encBuff[ 0 ], std::size( encBuff ),
-        &stream[ 0 ], std::size( stream ), sizeof( stream[ 0 ] ), 3, -1 );
+        &stream[ 0 ], std::size( stream ), sizeof( stream[ 0 ] ),
+        MESHOPT_VTX_ENCODING_LEVEL, -1 );
     return encBuff.subspan( 0, encStreamSize );
 }
 

@@ -87,10 +87,10 @@ inline void HpkGltfWalkDrawablesSubtree(
                     //auto primKeyStr = hpk_mesh_name{ GLTF_MESH_KEY_FMT_STR, meshIdx, primIdx, meshRef.name };
 
                     flatNodes.push_back( {
-                        .toWorld    = toWorld,
-                        .aabbCenter = ( aabbMax + aabbMin ) * 0.5f,
-                        .aabbExtent = ( aabbMax - aabbMin ) * 0.5f,
-                        .meshHash   = std::bit_cast<u64>( u32x2{ meshIdx, ( u32 ) primIdx } ),
+                        .toWorld = toWorld,
+                        .aabbMin = aabbMin,
+                        .aabbMax = aabbMax,
+                        .meshKey = std::bit_cast<u64>( u32x2{ meshIdx, ( u32 ) primIdx } ),
                     } );
                 }
             }

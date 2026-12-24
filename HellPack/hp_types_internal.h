@@ -97,11 +97,11 @@ struct packed_trs;
 
 struct raw_node
 {
-    hpk_mesh_name   name        = {};
-	trs_t	        toWorld     = {};
-    float3          aabbCenter  = {};
-    float3          aabbExtent  = {};
-	u64			    meshHash    = 0;
+    hpk_mesh_name   name    = {};
+	trs_t	        toWorld = {};
+    float3          aabbMin = {};
+    float3          aabbMax = {};
+	u64			    meshKey = 0;
 };
 
 template<TRIVIAL_T T>
@@ -122,7 +122,7 @@ constexpr bool operator==( const packed_trs& a, const packed_trs& b )
 }
 constexpr bool operator==( const raw_node& a, const raw_node& b )
 {
-    return ( a.meshHash == b.meshHash ) && ( a.toWorld == b.toWorld );
+    return ( a.meshKey == b.meshKey ) && ( a.toWorld == b.toWorld );
 }
 
 template<> struct ankerl::unordered_dense::hash<raw_node> : ankerl_hash_as_bytes<raw_node> {};

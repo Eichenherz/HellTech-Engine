@@ -4,7 +4,6 @@
 #define HPK_ALGORITHMS_H
 
 #include <ht_core_types.h>
-#include <ht_vec_types.h>
 
 #include <span>
 
@@ -76,69 +75,49 @@ inline u64 HpkMortonToHilbert3D( u64 mortonKey )
     return hilbertKey;
 }
 
-// NOTE: the std::span<PRIM_T> is not const bc templates can't convert a span to span<const
-// NOTE: sfc == Space Filling Curve
-template<TRIVIAL_T PRIM_T>
-inline std::span<PRIM_T> HpkHilbertSortPrimsByAABBCenter(
-    std::span<PRIM_T>   inPrimsBuff,
-    float               worldScale,
-    virtual_arena&      tmpArena,
-    virtual_arena&      outArena
-) {
-    auto memScope = scoped_arena{ tmpArena };
-
-    std::span<u64> sfcKeyBuff = ArenaNewArray<u64>( memScope, std::size( inPrimsBuff ) );
-    for( auto[ prim, sfcKey ] : std::views::zip( inPrimsBuff, sfcKeyBuff ) )
-    {
-        float3  center          = ( prim.aabbMax + prim.aabbMin ) * 0.5f;
-        float3  scaledCenter    = ( ( center / worldScale ) + 1.0f ) * 0.5f;
-        // NOTE: bc we can't use floats directly for morton encoding we'll use the max available range
-        u32x3   quantCenter     = ht::vec_cast<u32x3>( ht::round( scaledCenter * ( float ) ( ( 1u << 21 ) - 1 ) ) );
-
-                sfcKey          = HpkMortonToHilbert3D( MortonEncode3D<u64>( quantCenter ) );
-    }
-
-    std::span<u32> primRemapBuff = ArenaNewArray<u32>( memScope, std::size( inPrimsBuff ) );
-    std::ranges::iota( primRemapBuff, 0u );
-
-    ht::kv_qsort( &sfcKeyBuff[ 0 ], &primRemapBuff[ 0 ], std::size( sfcKeyBuff ) );
-
-    std::span<PRIM_T> sfcSortedPrims = ArenaNewArray<PRIM_T>( outArena, std::size( inPrimsBuff ) );
-    std::ranges::copy( ht::permuted_view( inPrimsBuff, primRemapBuff ), &sfcSortedPrims[ 0 ] );
-
-    return sfcSortedPrims;
-}
-
-// NOTE: inspired by the direct cut ( DC ) heuristic in
-// Pinar & Aykanat "Fast optimal load balancing algorithms for 1D partitioning"
-// https://repository.bilkent.edu.tr/items/f640a940-2f65-4bab-91f2-2e8ee99c8116
+// NOTE: balanced cuts along the sorted SFC like Zoltan's HSFC:
+// https://sandialabs.github.io/Zoltan/ug_html/ug_alg_hsfc.html
+// NOTE: trading a bit of imbalance for better cuts is inspired by Fernando & Sundar
+// "Hilbert Curve based Flexible Dynamic Partitioning Scheme":
+// https://sc15.supercomputing.org/sites/all/themes/SC15images/src_poster/poster_files/spost114s2-file2.pdf
+// NOTE: we score a cut by the highest differing key bit, the same split criterion as LBVH:
+// https://research.nvidia.com/sites/default/files/pubs/2010-06_HLBVH-Hierarchical-LBVH/HLBVH-final.pdf
 inline std::span<u64> HpkPartitionSortedPrims(
-    std::span<const u32>    primWeights,
-    u64                     blockWeightTarget,
-    u64                     blockWeightMax,
+    std::span<const u64>    sortedKeys,
+    u64                     blockMinPrims,
+    u64                     blockMaxPrims,
     virtual_arena&          outArena
 ) {
-    u64 totalWeight = std::ranges::fold_left( primWeights, 0ull, std::plus<>{} );
+    u64 primCount = std::size( sortedKeys );
+    u64 blockTarget = ( blockMinPrims + blockMaxPrims ) / 2;
 
-    u64 numBlocks   = std::max( { ( totalWeight + blockWeightTarget / 2 ) / blockWeightTarget,
-        ( totalWeight + blockWeightMax - 1 ) / blockWeightMax, 1ull } );
+    u64 numBlocks = std::max( { ( primCount + blockTarget / 2 ) / blockTarget,
+        ( primCount + blockMaxPrims - 1 ) / blockMaxPrims, 1ull } );
+
+    u64 avgFloor = primCount / numBlocks;
+    u64 avgCeil = ( primCount + numBlocks - 1 ) / numBlocks;
+    u64 slack = std::min( std::max( avgFloor, blockMinPrims ) - blockMinPrims, blockMaxPrims - avgCeil ) / 2;
 
     auto blockEdges = borrowed_array{ ArenaNewArray<u64>( outArena, numBlocks + 1 ) };
     blockEdges.push_back( 0 );
 
-    u64 prefixWeight = 0;
-    for( const auto[ primIdx, primWeight ] : primWeights | std::views::enumerate )
+    for( u64 blockIdx = 1; blockIdx < numBlocks; ++blockIdx )
     {
-        u64 nextCutIdx = std::size( blockEdges );
-        bool cutBefore = ( nextCutIdx < numBlocks ) &&
-            ( ( ( 2 * prefixWeight + primWeight ) * numBlocks ) >= ( 2 * nextCutIdx * totalWeight ) );
-        if( cutBefore )
+        u64 idealCut = blockIdx * primCount / numBlocks;
+        u64 bestCut = idealCut;
+        u64 bestJump = sortedKeys[ idealCut - 1 ] ^ sortedKeys[ idealCut ];
+        for( u64 cut = idealCut - slack; cut <= idealCut + slack; ++cut )
         {
-            blockEdges.push_back( ( u64 ) primIdx );
+            u64 jump = sortedKeys[ cut - 1 ] ^ sortedKeys[ cut ];
+            if( jump > bestJump )
+            {
+                bestJump = jump;
+                bestCut = cut;
+            }
         }
-        prefixWeight += primWeight;
+        blockEdges.push_back( bestCut );
     }
-    blockEdges.push_back( std::size( primWeights ) );
+    blockEdges.push_back( primCount );
 
     return std::span{ blockEdges };
 }

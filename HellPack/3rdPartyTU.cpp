@@ -33,4 +33,5 @@ namespace ht
 
     template void kv_qsort<u32, u32>( u32*, u32*, u64 );
     template void kv_qsort<u64, u32>( u64*, u32*, u64 );
+    template void kv_qsort<u64, u64>( u64*, u64*, u64 );
 }
