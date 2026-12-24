@@ -27,7 +27,7 @@ namespace fs = std::filesystem;
 #include "gltf_loader.h"
 #include "hp_types_internal.h"
 
-#include "hpk_compression.h"
+#include <ht_compression.h>
 
 #include "hpk_algorithms.h"
 
@@ -402,7 +402,7 @@ static void HpkSplitAndMergeCellWQuantLODsParallelJob( TRIVIAL_RANGE_T auto cell
     virtual_arena&      meshoptArena    = g_ThreadArenas[ 2 ];
 
     //libdeflate_gdeflate_compressor* pGDeflateCtx = HpkMakeGDeflateContext( 8 );
-    zxc_cctx *const     pThreadZxcCtx   = HpkMakeZXCStaticContext( g_ThreadArenas[ 2 ], ZXC_LEVEL_DENSITY );
+    zxc_cctx *const     pThreadZxcCtx   = HtMakeZXCStaticContext( g_ThreadArenas[ 2 ], ZXC_LEVEL_DENSITY );
 
     // NOTE: keep as `pkd_fp32x3` bc of limited mem
     auto                cellPosBuff     = virtual_array<pkd_fp32x3>{{ 256 * MB }};
@@ -607,7 +607,7 @@ static void HpkSplitAndMergeCellWQuantLODsParallelJob( TRIVIAL_RANGE_T auto cell
                 auto[ lodBlob, outMltCount
                     ] = HpkPackAndQuantizeMeshletsPerSurface( hpkMlts, cellQuantGrid.gridResInBits, outArena );
 
-                std::span<u8> compressedOut = HpkZXCCompressFitInVrtArray( pThreadZxcCtx, lodBlob, cellCompressed );
+                std::span<u8> compressedOut = HtZXCCompressFitInVrtArray( pThreadZxcCtx, lodBlob, cellCompressed );
 
                 surfLODs.push_back( {
                     .firstByteOffset_64GB   = ( u64 )( &compressedOut[ 0 ] - &cellCompressed[ 0 ] ),

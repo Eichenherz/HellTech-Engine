@@ -169,11 +169,11 @@ struct vk_command_buffer
 			//	vkCmdSetDepthTestEnable( hndl, dynamicState->depthTest );
 			//	vkCmdSetDepthWriteEnable( hndl, dynamicState->depthWrite );
 			//}
-			if( dynamicState->colorBlendDynamicStateOn )
-			{
-				VkBool32 blendEnable = dynamicState->colorBlendEnabled;
-				vkCmdSetColorBlendEnableEXT( hndl, 0, 1, &blendEnable);
-			}
+			//if( dynamicState->colorBlendDynamicStateOn )
+			//{
+			//	VkBool32 blendEnable = dynamicState->colorBlendEnabled;
+			//	vkCmdSetColorBlendEnableEXT( hndl, 0, 1, &blendEnable);
+			//}
 		}
 
 		VkRenderingInfo vkRenderInfo = {
@@ -202,15 +202,7 @@ struct vk_command_buffer
 	{
 		HT_ASSERT( pData && size );
 
-		VkPushConstantsInfo pushConstInfo = {
-			.sType		= VK_STRUCTURE_TYPE_PUSH_CONSTANTS_INFO,
-			.layout		= bindlessPipelineLayout,
-			.stageFlags = VK_SHADER_STAGE_ALL,
-			.offset		= 0,
-			.size		= size,
-			.pValues	= pData
-		};
-		vkCmdPushConstants2KHR( hndl, &pushConstInfo );
+		vkCmdPushConstants( hndl, bindlessPipelineLayout, VK_SHADER_STAGE_ALL, 0, size, pData );
 	}
 
 	void CmdPushGlobalData( const vk_buffer& buff, u64 offset, u64 size )
@@ -223,15 +215,10 @@ struct vk_command_buffer
 			.descriptorType     = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 			.pBufferInfo        = &buffInfo
 		};
-		VkPushDescriptorSetInfo pushDescInfo = {
-			.sType                  = VK_STRUCTURE_TYPE_PUSH_DESCRIPTOR_SET_INFO,
-			.stageFlags             = VK_SHADER_STAGE_ALL,
-			.layout                 = bindlessPipelineLayout,
-			.set                    = 1,
-			.descriptorWriteCount   = 1,
-			.pDescriptorWrites      = &write
-		};
-		vkCmdPushDescriptorSet2KHR( hndl, &pushDescInfo );
+		for( VkPipelineBindPoint bindPoint : { VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_BIND_POINT_COMPUTE } )
+		{
+			vkCmdPushDescriptorSetKHR( hndl, bindPoint, bindlessPipelineLayout, 1, 1, &write );
+		}
 	}
 
 	template<typename T>
@@ -259,7 +246,7 @@ struct vk_command_buffer
 		i32         		vertexOffset,
 		u32         		firstInstance
 	) {
-		vkCmdBindIndexBuffer2KHR( hndl, idxBuffer.hndl, 0, idxBuffer.sizeInBytes, idxType );
+		vkCmdBindIndexBuffer( hndl, idxBuffer.hndl, 0, idxType );
 		vkCmdDrawIndexed( hndl, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance );
 	}
 
@@ -272,7 +259,7 @@ struct vk_command_buffer
 	) {
 		const u32 maxDrawCount = u32( drawCmds.sizeInBytes / sizeof( T ) );
 
-		vkCmdBindIndexBuffer2KHR( hndl, idxBuffer.hndl, 0, idxBuffer.sizeInBytes, idxType );
+		vkCmdBindIndexBuffer( hndl, idxBuffer.hndl, 0, idxType );
 		vkCmdDrawIndexedIndirectCount( hndl, drawCmds.hndl, offsetof( T, cmd ), drawCount.hndl,
 			0, maxDrawCount, sizeof( T ) );
 	}

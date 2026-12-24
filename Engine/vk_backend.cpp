@@ -37,6 +37,8 @@
 
 #include "engine_platform_api.h"
 
+constexpr u32 VK_API_VER = VK_API_VERSION_1_3;
+
 constexpr VkValidationFeatureEnableEXT VK_ENABLED_VALIDATION_FEATURES[] = {
 	//VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_EXT,
 	//VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_RESERVE_BINDING_SLOT_EXT,
@@ -65,8 +67,7 @@ static VmaAllocator MakeVmaAllocator( VkPhysicalDevice vkGpu, VkDevice vkDevice,
 {
 	constexpr VmaAllocatorCreateFlags createFlags = VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT
 		| VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT
-		| VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE4_BIT
-		| VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE5_BIT;
+		| VMA_ALLOCATOR_CREATE_KHR_MAINTENANCE4_BIT;
 
 	VmaVulkanFunctions vulkanFunctions = {
 		.vkGetInstanceProcAddr	= vkGetInstanceProcAddr,
@@ -228,19 +229,17 @@ static auto VkMakeInstance()
 		HT_ASSERT( foundLayer );
 	}
 
+	u32 vkApiVersion = 0;
+	VK_CHECK( vkEnumerateInstanceVersion( &vkApiVersion ) );
+	HT_ASSERT( VK_API_VER <= vkApiVersion );
 
-	VkInstance                  vkInstance          = nullptr;
-	VkDebugUtilsMessengerEXT    vkDbgUtilsMsgExt    = nullptr;
-
-	VkApplicationInfo           appInfo             = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO };
-	VK_CHECK( vkEnumerateInstanceVersion( &appInfo.apiVersion ) );
-	HT_ASSERT( VK_API_VERSION_1_4 <= appInfo.apiVersion );
-
-	VkInstanceCreateInfo instInfo = { 
+    // NOTE: hardcoded to VK_API_VER ( 1.3 ) in order to get profiling with an older version of NSight ( 2022.1.1 )
+    VkApplicationInfo       appInfo     = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VER };
+	VkInstanceCreateInfo    instInfo    = {
 		.sType						= VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
 		.pApplicationInfo			= &appInfo,
-		.enabledLayerCount			= std::size( LAYERS ),
-		.ppEnabledLayerNames		= LAYERS,
+		//.enabledLayerCount			= std::size( LAYERS ),
+		//.ppEnabledLayerNames		= LAYERS,
 		.enabledExtensionCount		= std::size( ENABLED_INST_EXTS ),
 		.ppEnabledExtensionNames	= ENABLED_INST_EXTS,
 	};
@@ -268,10 +267,12 @@ static auto VkMakeInstance()
 
 	instInfo.pNext = &vkDbgExt;
 
+    VkInstance vkInstance = nullptr;
 	VK_CHECK( vkCreateInstance( &instInfo, nullptr, &vkInstance ) );
 
 	volkLoadInstance( vkInstance );
 
+    VkDebugUtilsMessengerEXT vkDbgUtilsMsgExt = nullptr;
 	VK_CHECK( vkCreateDebugUtilsMessengerEXT( vkInstance, &vkDbgExt, nullptr, &vkDbgUtilsMsgExt ) );
 
 	return std::tuple{ vkInstance, vkDbgUtilsMsgExt };
@@ -315,16 +316,14 @@ static vk_device VkMakeDevice( VkInstance vkInst, VkSurfaceKHR vkSurf )
 		VK_KHR_PRESENT_WAIT_EXTENSION_NAME,
 
 		VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
-		VK_KHR_MAINTENANCE_5_EXTENSION_NAME,
-		VK_KHR_MAINTENANCE_6_EXTENSION_NAME,
+		VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME,
 
 		VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME,
 
 		VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME,
-		VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME,
-		VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME,
+		//VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME,
 
-		VK_NV_MEMORY_DECOMPRESSION_EXTENSION_NAME,
+		//VK_NV_MEMORY_DECOMPRESSION_EXTENSION_NAME,
 
 	    // NOTE: render doc doesn't support VK_EXT_external_memory_host
 	    //VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME
@@ -341,36 +340,32 @@ static vk_device VkMakeDevice( VkInstance vkInst, VkSurfaceKHR vkSurf )
 	// NOTE: render doc doesn't support VK_EXT_external_memory_host
 	//VkPhysicalDeviceExternalMemoryHostPropertiesEXT extMemHostProps =
 	//{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT };
-	VkPhysicalDeviceMemoryDecompressionPropertiesNV memDecompProps =
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_DECOMPRESSION_PROPERTIES_NV };
+	//VkPhysicalDeviceMemoryDecompressionPropertiesNV memDecompProps =
+	//{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_DECOMPRESSION_PROPERTIES_NV };
 	VkPhysicalDeviceSubgroupProperties waveProps =
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, &memDecompProps };
-	VkPhysicalDeviceVulkan14Properties gpuProps14 = 
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_PROPERTIES, &waveProps };
-	VkPhysicalDeviceVulkan13Properties gpuProps13 = 
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES, &gpuProps14 };
+	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES/*, &memDecompProps*/ };
+	VkPhysicalDeviceVulkan13Properties gpuProps13 =
+	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES, &waveProps };
 	VkPhysicalDeviceVulkan12Properties gpuProps12 = 
 	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES, &gpuProps13 };
 	VkPhysicalDeviceVulkan11Properties gpuProps11 = 
 	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES, &gpuProps12 };
 	VkPhysicalDeviceProperties2 gpuProps2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &gpuProps11 };
 
-	VkPhysicalDeviceMemoryDecompressionFeaturesNV memDecompFeatures =
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_DECOMPRESSION_FEATURES_NV };
+	//VkPhysicalDeviceMemoryDecompressionFeaturesNV memDecompFeatures =
+	//{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_DECOMPRESSION_FEATURES_NV };
 	VkPhysicalDevicePresentWaitFeaturesKHR presentWaitFeatures =
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, &memDecompFeatures };
+	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR/*, &memDecompFeatures*/ };
 	VkPhysicalDevicePresentIdFeaturesKHR presentIdFeatures =
 	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, &presentWaitFeatures };
 	VkPhysicalDeviceExtendedDynamicStateFeaturesEXT extDynamicStateFeatures =
 	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, &presentIdFeatures };
-	VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT unusedAttachmentsFeature =
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_FEATURES_EXT, &extDynamicStateFeatures };
-	VkPhysicalDeviceExtendedDynamicState3FeaturesEXT extDynamiState3Feature =
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT, &unusedAttachmentsFeature };
-	VkPhysicalDeviceVulkan14Features gpuFeatures14 = 
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES, &extDynamiState3Feature };
-	VkPhysicalDeviceVulkan13Features gpuFeatures13 = 
-	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &gpuFeatures14 };
+	//VkPhysicalDeviceExtendedDynamicState3FeaturesEXT extDynamiState3Feature =
+	//{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT, &extDynamicStateFeatures };
+	VkPhysicalDeviceIndexTypeUint8FeaturesEXT idxTypeUint8Features =
+	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT, &extDynamicStateFeatures };
+	VkPhysicalDeviceVulkan13Features gpuFeatures13 =
+	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &idxTypeUint8Features };
 	VkPhysicalDeviceVulkan12Features gpuFeatures12 = 
 	{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &gpuFeatures13 };
 	VkPhysicalDeviceVulkan11Features gpuFeatures11 = 
@@ -381,7 +376,7 @@ static vk_device VkMakeDevice( VkInstance vkInst, VkSurfaceKHR vkSurf )
 	for( VkPhysicalDevice currGpu : availableDevices )
 	{
 		vkGetPhysicalDeviceProperties2( currGpu, &gpuProps2 );
-		if( gpuProps2.properties.apiVersion < VK_API_VERSION_1_4 ) continue;
+		if( gpuProps2.properties.apiVersion < VK_API_VER ) continue;
 		if( gpuProps2.properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ) continue;
 		if( !gpuProps2.properties.limits.timestampComputeAndGraphics ) continue;
 
@@ -630,7 +625,7 @@ vk_context VkMakeContext( uintptr_t hInst, uintptr_t hWnd, const vk_renderer_con
 		    .sema               = VkMakeSemaphore( vkDevice.logical, 0, "TimelineSema_GPUFrame" ),
 		    .submitsIssuedCount = 0
 		},
-		.vmaAllocator			= MakeVmaAllocator( vkDevice.gpu, vkDevice.logical, vkInst, VK_API_VERSION_1_4 ),
+		.vmaAllocator			= MakeVmaAllocator( vkDevice.gpu, vkDevice.logical, vkInst, VK_API_VER ),
 		.descPool				= descPool,
 		.descSetLayout			= descSetLayout,
 		.descSet				= descSet,

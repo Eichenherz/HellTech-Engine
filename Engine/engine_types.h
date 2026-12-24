@@ -27,25 +27,24 @@ static_assert( IS_WORLD_RH, "Current convention is RH !!! But basis doesn't matc
 // -----------------------------------------------------------------------------
 
 
-struct renderer_dbg_draw
+struct renderer_dbg_flags
 {
-	bool vBuffPixelHash = false;
-	bool vBuffMeshletId = false;
-	bool freezeMainView = false;
-	bool dbgDraw        = false;
-	bool drawXRayMode   = false;
-	bool toggleInstCull = true;
-	bool toggleMltCull  = true;
-	bool toggleMeshLOD  = true;
-	bool toggleMltLOD   = true;
+	u64 vBuffPixelHash  : 1 = false;
+	u64 vBuffMeshletId  : 1 = false;
+	u64 freezeMainView  : 1 = false;
+	u64 dbgDraw         : 1 = false;
+	u64 drawXRayMode    : 1 = false;
+	u64 toggleInstCull  : 1 = true;
+	u64 toggleMltCull   : 1 = true;
+	u64 toggleSurfLOD   : 1 = true;
+	u64 toggleMltLOD    : 1 = true;
+    u64 unused          : 55 = 0;
 };
-
-constexpr u64 INVALID_QUERY = ~u64( 0 );
-
-constexpr bool IsQueryValid( u64 q ) { return INVALID_QUERY != q; }
 
 struct ht_pipeline_stats
 {
+    static constexpr u64 INVALID_QUERY = ~0ull;
+
 	fixed_string<64>	name;
 	u64 				inputAssemblyVtxNum			= INVALID_QUERY;
 	u64 				inputAssemblyPrimitiveNum	= INVALID_QUERY;
@@ -85,7 +84,7 @@ using HSURF32 = soa_slot_array<ht_surf_alloc, gpu_pkd_surface>::hndl_t;
 struct surf_upload_req
 {
     gpu_pkd_surface htSurf  = {};
-    u64             nodeIdx = 0;
+    u64             surfIdx = 0;
     ht_surf_alloc   hAlloc  = {};
 };
 
@@ -99,12 +98,12 @@ struct dma_req
 
 struct frame_data
 {
-    std::span<const view_data>		views           = {};
-    std::span<const gpu_instance>	instances       = {};
-    std::span<const HSURF32>        cpuSurfRefs     = {};
-    float4x4						frustMatrix     = {};
-    float							elapsedSeconds  = {};
-    renderer_dbg_draw				dbgDrawFlags    = {};
+    std::span<const view_data>		    views           = {};
+    std::span<const gpu_instance>	    instances       = {};
+    std::span<const gpu_pkd_surface>    gpuPkdSurfaces  = {};
+    float4x4						    frustMatrix     = {};
+    float                               elapsedSeconds  = {};
+    renderer_dbg_flags				    dbgDrawFlags    = {};
 };
 
 #endif // !ENGINE_TYPES_H

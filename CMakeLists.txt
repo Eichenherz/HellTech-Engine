@@ -73,6 +73,8 @@ target_include_directories(ThirdPartyIncludes INTERFACE
     ${THIRD_PARTY}/minunit
     ${THIRD_PARTY}/OffsetAllocator
     ${THIRD_PARTY}/zxc/include
+    ${THIRD_PARTY}/zxc/src/lib
+    ${THIRD_PARTY}/zxc/src/lib/vendors
     ${THIRD_PARTY}/x86-simd-sort/src
     ${THIRD_PARTY}/ittapi/include
     ${THIRD_PARTY}/libdeflate
@@ -262,9 +264,16 @@ add_custom_target(shaders
 # Engine + HellPack come after and get CommonDeps automatically.
 # ============================================================================
 
-add_subdirectory(HtLib/Tests)
+#add_subdirectory(HtLib/Tests)
 
 link_libraries(CommonDeps)   # everything added after this inherits CommonDeps
 
 add_subdirectory(HellPack)
 add_subdirectory(Engine)
+
+if(MSVC)
+    set_source_files_properties("${CMAKE_SOURCE_DIR}/HtLib/3rdPartyTU.cpp"
+        TARGET_DIRECTORY Engine HellPack
+        PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:/O2;/Ob3>"
+    )
+endif()

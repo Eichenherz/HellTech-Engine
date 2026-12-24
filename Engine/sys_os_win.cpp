@@ -184,7 +184,7 @@ UINT WINAPI Win32ThreadLoop( LPVOID lpParam )
 		for( ht_job_t job = {}; g_pJobSys->queue.TryPop( job ); )
 		{
 		    ht_mem_scope jobScope = { pThreadCtx->scratchArenas[ 0 ] };
-			job( &pThreadCtx->scratchArenas[ 0 ] );
+			job();
 		}
 	}
 
@@ -270,8 +270,8 @@ INT32 WINAPI WinMain( HINSTANCE hInst, HINSTANCE, LPSTR, INT )
     for( thread_ctx& tctx : threadCtxArray )
     {
         tctx.scratchArenas = {
-            g_pVirtualAllocator->AllocVirtualBlock( 48 * MB, 0 ),
-            g_pVirtualAllocator->AllocVirtualBlock( 48 * MB, 0 )
+            g_pVirtualAllocator->AllocVirtualBlock( THREAD_ARENA_BYTE_COUNT, 0 ),
+            g_pVirtualAllocator->AllocVirtualBlock( THREAD_ARENA_BYTE_COUNT, 0 )
         };
     }
     pThreadCtx	        = &threadCtxArray[ 0 ];
@@ -283,7 +283,7 @@ INT32 WINAPI WinMain( HINSTANCE hInst, HINSTANCE, LPSTR, INT )
     std::span threads   = ArenaNewArray<sys_thread>( persistentArena, g_NumCores );
     for( u64 ti = 1; ti < std::size( threads ); ++ti )
     {
-        fixed_wstring<16> name = { L"Thread #{}", ti };
+        auto name = fixed_wstring<16>{ L"Thread #{}", ti };
         threads[ ti ] = SysCreateThread( 1 * MB, Win32ThreadLoop, ( void* ) ti, ( const wchar_t* ) name );
     }
 

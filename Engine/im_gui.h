@@ -208,8 +208,11 @@ inline void ImGuiPrintPipelineStats( const void* pData )
 	}
 }
 
-inline void HTAssembleUI( renderer_dbg_draw& rndDbgFlags, void* pTimedZones, void*	pPipeStats )
+inline void HTAssembleUI( renderer_dbg_flags& rndDbgFlags, void* pTimedZones, void*	pPipeStats )
 {
+	bool vBuffPixelHash = rndDbgFlags.vBuffPixelHash;
+	bool dbgDraw        = rndDbgFlags.dbgDraw;
+
 	imgui_window imguiWnds[] = {
 	    imgui_window{
 	        .widgets = {
@@ -240,8 +243,8 @@ inline void HTAssembleUI( renderer_dbg_draw& rndDbgFlags, void* pTimedZones, voi
         },
         imgui_window{
             .widgets = {
-                { .name = " VBuffer PixelHash", .pData = &rndDbgFlags.vBuffPixelHash, .type = imgui_widget_type::CHECKBOX },
-                { .name = " Draw Inst AABBs", .pData = &rndDbgFlags.dbgDraw, .type = imgui_widget_type::CHECKBOX },
+                { .name = " VBuffer PixelHash", .pData = &vBuffPixelHash, .type = imgui_widget_type::CHECKBOX },
+                { .name = " Draw Inst AABBs", .pData = &dbgDraw, .type = imgui_widget_type::CHECKBOX },
                 { .name = "Press F to freeze MainView", .type	= imgui_widget_type::TEXT },
                 { .name = "\nPress L to toggle mesh LOD", .type = imgui_widget_type::TEXT },
                 { .name = "\nPress K to toggle meshlet LOD", .type = imgui_widget_type::TEXT },
@@ -252,6 +255,9 @@ inline void HTAssembleUI( renderer_dbg_draw& rndDbgFlags, void* pTimedZones, voi
 	};
 
 	ImGuiRenderUI( imguiWnds );
+
+	rndDbgFlags.vBuffPixelHash  = vBuffPixelHash;
+	rndDbgFlags.dbgDraw         = dbgDraw;
 }
 
 #endif //!HELLTECH_IM_GUI_H

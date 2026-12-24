@@ -16,6 +16,7 @@ set(HTLIB_TEST_INCLUDES
 # Tests do NOT link HtLib: they rebuild the same sources with HT_TESTS, which
 # swaps HT_ASSERT for the throw MU_ASSERT_FIRES catches; /EHsc turns C++ exceptions back on for them only.
 get_target_property(HTLIB_SRC HtLib INTERFACE_SOURCES)
+list(FILTER HTLIB_SRC EXCLUDE REGEX "/3rdPartyTU\\.cpp$")
 
 # INLINED_TU names HtLib .cpp files the test #includes itself to reach the helpers that TU keeps
 # file local. Those have to be dropped here or every symbol in them lands in the exe twice.

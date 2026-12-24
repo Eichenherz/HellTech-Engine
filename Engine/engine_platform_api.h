@@ -71,7 +71,7 @@ inline ht_input_state HTReinitInputState( const ht_input_state& inputState )
     return { .buttonsEndedDown = inputState.buttonsEndedDown, .mousePos = inputState.mousePos };
 }
 
-using PFN_Job = void ( * )( void*, linear_arena* );
+using PFN_Job = void ( * )( void* );
 struct ht_job_t
 {
     PFN_Job             PfnJob  = nullptr;
@@ -79,7 +79,7 @@ struct ht_job_t
 
     ht_job_t() = default;
     ht_job_t( auto lmbd ) :
-        PfnJob{ []( void* payload, linear_arena* pArena ) { ( *( decltype( lmbd )* ) payload )( pArena ); } }
+        PfnJob{ []( void* payload ) { ( *( decltype( lmbd )* ) payload )(); } }
     {
         using lmbd_t = decltype( lmbd );
 
@@ -89,7 +89,7 @@ struct ht_job_t
         std::memcpy( &payload[ 0 ], &lmbd, sizeof( lmbd ) );
     }
 
-    void operator()( linear_arena* pArena = nullptr ) { return PfnJob( &payload[ 0 ], pArena ); }
+    void operator()() { return PfnJob( &payload[ 0 ] ); }
 };
 
 // TODO: make it into ht_job_queue that inherits a queue/ringbuff type basically
@@ -103,23 +103,14 @@ struct job_system_ctx
     void SubmitJob( ht_job_t job );
 };
 
+constexpr u64 THREAD_ARENA_BYTE_COUNT = 64 * MB;
+
 struct alignas( HT_CACHE_LINE_SZ ) thread_ctx
 {
     // NOTE: bc we might need to deinterleave the allocs sometimes
     // NOTE: saw this one in RADDebugger
     std::array<linear_arena, 2> scratchArenas = {};
 };
-
-extern u64                      g_NumCores;
-extern job_system_ctx*          g_pJobSys;
-extern thread_local thread_ctx* pThreadCtx;
-// NOTE: this is used to hold the actual engine components; ie thread pool, renderer, etc
-extern linear_arena*            pPersistentArena;
-// NOTE: this is also mostly persistent, it's capped to hold all the game data;
-// ie usable set ( streaming ) or the level ( if level based )
-extern linear_arena*            pGameArena;
-extern linear_arena*            pDebugArena;
-extern io_queue<256>*           g_pIOQueue;
 
 u64 HtCurrentThreadIdx();
 
@@ -151,5 +142,17 @@ struct helltech_interface
 };
 
 helltech_interface* MakeHelltech( linear_arena& arena );
+
+
+extern u64                      g_NumCores;
+extern job_system_ctx*          g_pJobSys;
+extern thread_local thread_ctx* pThreadCtx;
+// NOTE: this is used to hold the actual engine components; ie thread pool, renderer, etc
+extern linear_arena*            pPersistentArena;
+// NOTE: this is also mostly persistent, it's capped to hold all the game data;
+// ie usable set ( streaming ) or the level ( if level based )
+extern linear_arena*            pGameArena;
+extern linear_arena*            pDebugArena;
+extern renderer_interface*      g_pRenderer;
 
 #endif //!HELLTECH_ENGINE_PLATFORM_COMMON_H

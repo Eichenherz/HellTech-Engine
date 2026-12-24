@@ -5,47 +5,170 @@
 #include <Windows.h>
 #include <winioctl.h>
 #include <ioringapi.h>
+#include <DbgHelp.h>
 
 #pragma comment( lib, "onecore.lib" )
+#pragma comment( lib, "dbghelp.lib" )
 
 #include <ht_error.h>
+#include <ht_array.h>
+#include <ht_fixed_string.h>
 #include "win32_err.h"
 
 
-static LONG WINAPI WinExceptionHandler( EXCEPTION_POINTERS* pException )
+constexpr const char* WinExceptionCodeStr( u32 code )
+{
+    switch( code )
+    {
+    case EXCEPTION_ACCESS_VIOLATION:        return "ACCESS_VIOLATION";
+    case EXCEPTION_IN_PAGE_ERROR:           return "IN_PAGE_ERROR";
+    case EXCEPTION_STACK_OVERFLOW:          return "STACK_OVERFLOW";
+    case EXCEPTION_ILLEGAL_INSTRUCTION:     return "ILLEGAL_INSTRUCTION ( compiler trap ? )";
+    case EXCEPTION_PRIV_INSTRUCTION:        return "PRIV_INSTRUCTION";
+    case EXCEPTION_INT_DIVIDE_BY_ZERO:      return "INT_DIVIDE_BY_ZERO";
+    case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:   return "ARRAY_BOUNDS_EXCEEDED";
+    case EXCEPTION_INVALID_HANDLE:          return "INVALID_HANDLE";
+    }
+    return "UNKNOWN";
+}
+
+constexpr const char* WinAccessTypeStr( u64 accessType )
+{
+    switch( accessType )
+    {
+    case 0: return "reading";
+    case 1: return "writing";
+    case 8: return "executing";
+    }
+    return "accessing";
+}
+
+constexpr bool WinIsHardException( u32 code )
 {
     constexpr u32 NTSTATUS_SEVERITY_ERROR   = 0xC0000000;
     constexpr u32 NTSTATUS_CUSTOMER_BIT     = 0x20000000;
     constexpr u32 NTSTATUS_RESERVED_BIT     = 0x10000000;
     constexpr u32 NTSTATUS_CLASS_MASK       = NTSTATUS_SEVERITY_ERROR | NTSTATUS_CUSTOMER_BIT | NTSTATUS_RESERVED_BIT;
 
-    static constexpr char EXCEPTION_FORMAT_STR[] ="SEH {:#010x} at {:#018x}: {:#018x} {:#018x}\n";
-
-    const EXCEPTION_RECORD* pRecord = pException->ExceptionRecord;
     // NOTE: for C++ try catch or other things that we're not interested in
-    if( NTSTATUS_SEVERITY_ERROR != ( pRecord->ExceptionCode & NTSTATUS_CLASS_MASK ) ) return EXCEPTION_CONTINUE_SEARCH;
+    return NTSTATUS_SEVERITY_ERROR == ( code & NTSTATUS_CLASS_MASK );
+}
 
-    char msg[ 2048 ] = {};
-    std::format_to_n( msg, std::size( msg ) - 1, EXCEPTION_FORMAT_STR,
-        ( u32 ) pRecord->ExceptionCode, ( u64 ) pRecord->ExceptionAddress,
-        ( u64 ) pRecord->ExceptionInformation[ 0 ], ( u64 ) pRecord->ExceptionInformation[ 1 ] );
+using seh_line = fixed_string<1024>;
 
-    if( !IsDebuggerPresent() )
+static inline_array<char, 32 * 1024> g_SehReport = {};
+
+static void WinBuildExceptionReport( const EXCEPTION_POINTERS* pException )
+{
+    constexpr u64 MAX_FRAMES        = 32;
+    constexpr u64 MAX_SYM_NAME_LEN  = 256;
+
+    static bool symbolsLoaded = false;
+
+    const EXCEPTION_RECORD& record  = *pException->ExceptionRecord;
+    CONTEXT                 ctx     = *pException->ContextRecord;
+    HANDLE                  hProc   = GetCurrentProcess();
+
+    bool hasAccessInfo = ( EXCEPTION_ACCESS_VIOLATION == record.ExceptionCode ) || ( EXCEPTION_IN_PAGE_ERROR == record.ExceptionCode );
+
+    g_SehReport.resize( 0 );
+    g_SehReport.append_range( seh_line{ "SEH {:#010x} {}", ( u32 ) record.ExceptionCode, WinExceptionCodeStr( record.ExceptionCode ) } );
+    if( hasAccessInfo )
     {
-        SysErrMsgBox( msg );
-        std::abort();
+        g_SehReport.append_range( seh_line{ " {} {:#018x}", WinAccessTypeStr( record.ExceptionInformation[ 0 ] ),
+            ( u64 ) record.ExceptionInformation[ 1 ] } );
+    }
+    g_SehReport.append_range( seh_line{ "\nat {:#018x} thread {}\n\n", ( u64 ) record.ExceptionAddress, ( u32 ) GetCurrentThreadId() } );
+
+    if( !symbolsLoaded )
+    {
+        SymSetOptions( SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_FAIL_CRITICAL_ERRORS );
+        symbolsLoaded = SymInitialize( hProc, nullptr, TRUE );
+    }
+    else
+    {
+        SymRefreshModuleList( hProc );
     }
 
-    i32 retVal = MessageBoxA( nullptr, msg, "SEH",
-        MB_RETRYCANCEL | MB_ICONERROR | MB_APPLMODAL );
-    // NOTE: user pressed retry so we delegate again; this makes Win hand it to the debugger
-    if( IDRETRY == retVal ) return EXCEPTION_CONTINUE_SEARCH;
+    bool isBadCall = hasAccessInfo && ( 8 == record.ExceptionInformation[ 0 ] );
+    if( isBadCall )
+    {
+        g_SehReport.append_range( seh_line{ "called a bad function ptr, the caller is frame 0\n" } );
+        ctx.Rip = *( const u64* ) ctx.Rsp;
+        ctx.Rsp += sizeof( u64 );
+    }
 
+    STACKFRAME64 frame = {
+        .AddrPC = { .Offset = ctx.Rip, .Mode = AddrModeFlat },
+        .AddrFrame = { .Offset = ctx.Rbp, .Mode = AddrModeFlat },
+        .AddrStack = { .Offset = ctx.Rsp, .Mode = AddrModeFlat }
+    };
+
+    for( u64 fi = 0; fi < MAX_FRAMES; ++fi )
+    {
+        if( !StackWalk64( IMAGE_FILE_MACHINE_AMD64, hProc, GetCurrentThread(), &frame, &ctx,
+            nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr ) ) break;
+
+        u64 pc = frame.AddrPC.Offset;
+        if( !pc ) break;
+
+        u64 lookupAddr = ( fi || isBadCall ) ? pc - 1 : pc;
+
+        IMAGEHLP_MODULE64 module = { .SizeOfStruct = sizeof( module ) };
+        const char* moduleName = SymGetModuleInfo64( hProc, lookupAddr, &module ) ? module.ModuleName : "???";
+
+        alignas( SYMBOL_INFO ) u8 symMem[ sizeof( SYMBOL_INFO ) + MAX_SYM_NAME_LEN ] = {};
+        SYMBOL_INFO& symbol = *( SYMBOL_INFO* ) symMem;
+        symbol.SizeOfStruct = sizeof( SYMBOL_INFO );
+        symbol.MaxNameLen = MAX_SYM_NAME_LEN;
+
+        DWORD64 symOffset = 0;
+        const char* symName = SymFromAddr( hProc, lookupAddr, &symOffset, &symbol ) ? symbol.Name : "???";
+
+        g_SehReport.append_range( seh_line{ "{:2} {}!{} [{:#x}]\n", fi, moduleName, symName, pc } );
+
+        IMAGEHLP_LINE64 line = { .SizeOfStruct = sizeof( line ) };
+        DWORD lineOffset = 0;
+        if( SymGetLineFromAddr64( hProc, lookupAddr, &lineOffset, &line ) )
+        {
+            g_SehReport.append_range( seh_line{ "     {:.260}:{}\n", ( const char* ) line.FileName, ( u32 ) line.LineNumber } );
+        }
+    }
+
+    g_SehReport.push_back( 0 );
+}
+
+static SRWLOCK g_SehReportLock = SRWLOCK_INIT;
+
+static LONG WINAPI WinVectoredHandler( EXCEPTION_POINTERS* pException )
+{
+    if( !WinIsHardException( pException->ExceptionRecord->ExceptionCode ) ) return EXCEPTION_CONTINUE_SEARCH;
+    if( !TryAcquireSRWLockExclusive( &g_SehReportLock ) ) return EXCEPTION_CONTINUE_SEARCH;
+    defer { ReleaseSRWLockExclusive( &g_SehReportLock ); };
+
+    WinBuildExceptionReport( pException );
+    SysWriteToStdStream( &g_SehReport[ 0 ], sys_stream_t::ERR );
+
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static LPTOP_LEVEL_EXCEPTION_FILTER g_PrevUnhandledFilter = nullptr;
+
+static LONG WINAPI WinUnhandledFilter( EXCEPTION_POINTERS* pException )
+{
+    if( !WinIsHardException( pException->ExceptionRecord->ExceptionCode ) )
+    {
+        return g_PrevUnhandledFilter ? g_PrevUnhandledFilter( pException ) : EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    SysErrMsgBox( std::size( g_SehReport ) ? &g_SehReport[ 0 ] : "SEH with no report" );
     std::abort();
 }
+
 // NOTE: can't be first if we have clang and clang-asan
 static ULONG g_StackGuaranteeInBytes = 64 * 1024;
-static const bool EXCEPTION_HANDLER_HOOKED = ( AddVectoredExceptionHandler( 0, WinExceptionHandler ),
+static const bool EXCEPTION_HANDLER_HOOKED = ( AddVectoredExceptionHandler( 0, WinVectoredHandler ),
+    g_PrevUnhandledFilter = SetUnhandledExceptionFilter( WinUnhandledFilter ),
     SetThreadStackGuarantee( &g_StackGuaranteeInBytes ), true );
 
 // ---------------------------------------------------------------------------------------------------------------

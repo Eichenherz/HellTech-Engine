@@ -136,7 +136,7 @@ __forceinline VkImageSubresourceLayers VkFullResourceLayers( const vk_image& img
 		.aspectMask		= VkSelectAspectMaskFromFormat( img.format ),
 		.mipLevel		= 0,
 		.baseArrayLayer = 0,
-		.layerCount		= VK_REMAINING_ARRAY_LAYERS
+		.layerCount		= img.layerCount
 	};
 }
 

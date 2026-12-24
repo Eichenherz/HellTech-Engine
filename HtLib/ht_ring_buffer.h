@@ -183,128 +183,83 @@ using fixed_mpmc_ringbuff = mpmc_ring_t<T, inline_storage<mpmc_slot_t<T>, N>>;
 template<TRIVIAL_T T>
 using mpmc_ringbuff = mpmc_ring_t<T, borrowed_storage<mpmc_slot_t<T>>>;
 
-/*
-// NOTE: inspired by the great https://github.com/rigtorp/SPSCQueue
-template<TRIVIAL_T T, storage_t<T> STORAGE_T>
-struct spsc_ring_t : STORAGE_T
+inline std::span<u8> AllocMemFromRingNonMirrored( auto&& self, u64 allocSzBytes )
 {
-    static_assert( IsPow2StaticCapacity<STORAGE_T>() );
-
-    // Isolate the shared atomic indices ( writeIdx_, readIdx_ ) on their own
-    // kFalseSharingRange-aligned lines so peer polling / spatial prefetching
-    // cannot drag the owning thread's private line into Shared state.
-    alignas( HT_CACHE_LINE_SZ )
-    atomic_u64  writeIdx        = 0;
-    // Cached peer read index reduces cross-core cache coherency traffic on
-    // readIdx_ until the queue appears full.
-    u64         readIdxCached   = 0;
-
-    alignas( HT_CACHE_LINE_SZ )
-    atomic_u64  readIdx         = 0;
-    // Cached peer write index reduces cross-core cache coherency traffic on
-    // writeIdx_ until the queue appears empty.
-    u64         writeIdxCached  = 0;
-
-    spsc_ring_t() = default;
-    spsc_ring_t( decltype( STORAGE_T::mem ) srcMem ) : STORAGE_T{ srcMem }
+    u64 currWriteCursor = SysAtomicRead64<sys_fence_t::NONE>( &self.writeIdx );
+    for( ;; )
     {
-        HT_ASSERT( IsPowOf2( std::size( this->mem ) ) );
+        // NOTE: we only need to bother bc the mem will be vulkan mem extern which RenderDoc CANNOT handle
+        const u64 memOffset         = currWriteCursor & ( std::size( self.mem ) - 1 );
+        const u64 tailPadSzBytes    = ( ( memOffset + allocSzBytes ) > std::size( self.mem ) )
+            ? ( std::size( self.mem ) - memOffset ) : 0;
+
+        const u64 newWriteCursor = currWriteCursor + tailPadSzBytes + allocSzBytes;
+
+        const u64 currReadCursor = SysAtomicRead64<sys_fence_t::ACQ>( &self.readIdx );
+        if( ( newWriteCursor - currReadCursor ) > std::size( self.mem ) ) return {};
+
+        const u64 seenWriteCursor = SysAtomicCas64<sys_fence_t::NONE>(
+            &self.writeIdx, newWriteCursor, currWriteCursor );
+
+        if( seenWriteCursor == currWriteCursor )
+        {
+            return self.mem.subspan( ( memOffset + tailPadSzBytes ) & ( std::size( self.mem ) - 1 ), allocSzBytes );
+        }
+
+        currWriteCursor = seenWriteCursor;
     }
-
-    bool TryEmplace( this auto&& self, auto&&... args );
-    bool TryPush( this auto&& self, const auto& val ) { return self.TryEmplace( val ); }
-    bool TryPopIf( this auto&& self, auto& out, auto&& PfnIsPoppable );
-    bool TryPop( this auto&& self, auto& out )
-    {
-        return self.TryPopIf( out, []( const auto& ) HT_LAMBDA_FORCEINLINE { return true; } );
-    }
-};
-
-template<TRIVIAL_T T, storage_t<T> STORAGE_T>
-bool spsc_ring_t<T, STORAGE_T>::TryEmplace( this auto&& self, auto&&... args )
-{
-    u64 currWriteIdx = SysAtomicRead64<sys_fence_t::ACQ>( &self.writeIdx );
-    if( ( currWriteIdx - self.readIdxCached ) == std::size( self.mem ) ) [[ unlikely ]]
-    {
-        self.readIdxCached = SysAtomicRead64<sys_fence_t::ACQ>( &self.readIdx );
-        if( ( currWriteIdx - self.readIdxCached ) == std::size( self.mem ) ) return false;
-    }
-
-    self.mem[ currWriteIdx & ( std::size( self.mem ) - 1 ) ] = { FWD( args )... };
-    SysAtomicWrite64<sys_fence_t::REL>( &self.writeIdx, currWriteIdx + 1 );
-
-    return true;
 }
 
-template<TRIVIAL_T T, storage_t<T> STORAGE_T>
-bool spsc_ring_t<T, STORAGE_T>::TryPopIf( this auto&& self, auto& out, auto&& PfnIsPoppable )
+inline std::span<u8> AllocMemFromRingMirrored( auto&& self, u64 allocSzBytes )
 {
-    const u64 currReadIdx = SysAtomicRead64<sys_fence_t::ACQ>( &self.readIdx );
-    if( currReadIdx == self.writeIdxCached ) [[ unlikely ]]
+    u64 currWriteCursor = SysAtomicRead64<sys_fence_t::NONE>( &self.writeIdx );
+
+    for( ;; )
     {
-        self.writeIdxCached = SysAtomicRead64<sys_fence_t::ACQ>( &self.writeIdx );
-        if( currReadIdx == self.writeIdxCached ) return false;
+        const u64 newWriteCursor = currWriteCursor + allocSzBytes;
+
+        const u64 currReadCursor = SysAtomicRead64<sys_fence_t::ACQ>( &self.readIdx );
+        if( ( newWriteCursor - currReadCursor ) > std::size( self.mem ) ) return {};
+
+        const u64 seenWriteCursor = SysAtomicCas64<sys_fence_t::NONE>(
+            &self.writeIdx, newWriteCursor, currWriteCursor );
+
+        if( seenWriteCursor == currWriteCursor ) break;
+
+        currWriteCursor = seenWriteCursor;
     }
 
-    T& front = self.mem[ currReadIdx & ( std::size( self.mem ) - 1 ) ];
-    if( !PfnIsPoppable( front ) ) return false;
-
-    out = std::exchange( front, {} );
-
-    SysAtomicWrite64<sys_fence_t::REL>( &self.readIdx, currReadIdx + 1 );
-    return true;
+    u64 memOffset = currWriteCursor & ( std::size( self.mem ) - 1 );
+    return { &self.mem[ memOffset ], allocSzBytes };
 }
-*/
 
-struct mirrored_spsc_byte_ring
+template<bool IS_MIRRORED>
+struct mpsc_byte_ring
 {
     std::span<u8>   mem             = {};
 
     alignas( HT_CACHE_LINE_SZ )
     atomic_u64      writeIdx        = 0;
-    u64             readIdxCached   = 0;
 
     alignas( HT_CACHE_LINE_SZ )
     atomic_u64      readIdx         = 0;
-    u64             writeIdxCached  = 0;
 
-    bool TryEmplace( this auto&& self, u64 byteCount, auto&& PfnWriter );
-    bool TryPop( this auto&& self, u64 byteCount, auto&& PfnReader );
+    // NOTE: returns empty span on out-of-memory
+    std::span<u8> TryPushAlloc( this auto&& self, u64 allocSzBytes )
+    {
+        if constexpr( IS_MIRRORED ) return AllocMemFromRingMirrored( self, allocSzBytes );
+        else return AllocMemFromRingNonMirrored( self, allocSzBytes );
+    }
 };
 
-inline mirrored_spsc_byte_ring HtMakeMirroredRing( u64 mirrorSizeInBytes )
+using mirrored_mpsc_byte_ring = mpsc_byte_ring<true>;
+
+inline mirrored_mpsc_byte_ring HtMakeMirroredRing( u64 physicalSzBytes )
 {
-    u64 sizeInBytes = FwdAlignPot( mirrorSizeInBytes, OS_RESERVE_PAGE_SIZE_IN_BYTES );
+    u64 sizeInBytes = FwdAlignPot( physicalSzBytes, OS_RESERVE_PAGE_SIZE_IN_BYTES );
     HT_ASSERT( IsPowOf2( sizeInBytes ) );
-    return { .mem = { ( u8* ) ht_os_virtual_alloc_mirrored( mirrorSizeInBytes ), sizeInBytes } };
+    return { .mem = { ( u8* ) ht_os_virtual_alloc_mirrored( physicalSzBytes ), sizeInBytes } };
 }
 
-bool mirrored_spsc_byte_ring::TryEmplace( this auto&& self, u64 byteCount, auto&& PfnWriter )
-{
-    u64 currWriteIdx = SysAtomicRead64<sys_fence_t::ACQ>( &self.writeIdx );
-    if( ( currWriteIdx - self.readIdxCached + byteCount ) > std::size( self.mem ) ) [[ unlikely ]]
-    {
-        self.readIdxCached = SysAtomicRead64<sys_fence_t::ACQ>( &self.readIdx );
-        if( ( currWriteIdx - self.readIdxCached + byteCount ) > std::size( self.mem ) ) return false;
-    }
-
-    PfnWriter( std::span<u8>{ &self.mem[ currWriteIdx & ( std::size( self.mem ) - 1 ) ], byteCount } );
-    SysAtomicWrite64<sys_fence_t::REL>( &self.writeIdx, currWriteIdx + byteCount );
-    return true;
-}
-
-bool mirrored_spsc_byte_ring::TryPop( this auto&& self, u64 byteCount, auto&& PfnReader )
-{
-    u64 currReadIdx = SysAtomicRead64<sys_fence_t::ACQ>( &self.readIdx );
-    if( ( self.writeIdxCached - currReadIdx ) < byteCount ) [[ unlikely ]]
-    {
-        self.writeIdxCached = SysAtomicRead64<sys_fence_t::ACQ>( &self.writeIdx );
-        if( ( self.writeIdxCached - currReadIdx ) < byteCount ) return false;
-    }
-
-    PfnReader( std::span<const u8>{ &self.mem[ currReadIdx & ( std::size( self.mem ) - 1 ) ], byteCount } );
-    SysAtomicWrite64<sys_fence_t::REL>( &self.readIdx, currReadIdx + byteCount );
-    return true;
-}
 
 #endif // !HT_RING_BUFFER_H

@@ -23,7 +23,7 @@ static linear_arena g_GameArena     = {};
 static linear_arena g_DebugArena    = {};
 linear_arena*       pGameArena      = nullptr;
 linear_arena*       pDebugArena     = nullptr;
-io_queue<256>*      g_pIOQueue      = nullptr;
+renderer_interface* g_pRenderer		= nullptr;
 //==============================================//
 
 // Virtual camera
@@ -175,67 +175,32 @@ void job_system_ctx::SubmitJob( ht_job_t job )
 	SysSemaphoreRelease( sema, 1 );
 }
 
-// Uploads
+
 struct alignas( HT_CACHE_LINE_SZ ) upload_job_payload
 {
-	std::span<const gpu_instance>   entitiesToPromote   = {};
-	atomic_u64					    hUploadDoneSignal   = ~0ull; // NOTE: bc we check it against the timeline sema
+    linear_arena                        jobArena                = {};
+    atomic_u64                          hUploadDoneSignal       = ~0ull; // NOTE: bc we check it against the timeline sema
+    atomic_u64                          deferredReqsDoneCount   = 0;
+    std::span<dma_req>                  deferredDeviceDMAReqs   = {};
+	std::span<const gpu_instance>       entitiesToPromote       = {};
+    std::span<const surf_upload_req>    surfsToPromote          = {};
 };
 
-
-struct batch_desc
-{
-    atomic_u64  hUploadDoneSignal       = ~0ull; // NOTE: bc we check it against the timeline sema
-    u64         enqueuedRequestsCount   = 0;
-};
-
-
+#include <ht_compression.h>
 struct ht_batch_streamer
 {
     static constexpr u64 N_SLOTS = 256;
     static_assert( IsPowOf2( N_SLOTS ) );
 
-    io_queue<>      diskQueue           = {};
+    io_queue<>              diskQueue       = {};
+    mirrored_mpsc_byte_ring cpuStagingRing  = {};
+    mpsc_byte_ring<false>   deviceDMARing   = {};
 
-    std::span<u8>   deviceDMABuff       = {};
-    alignas( HT_CACHE_LINE_SZ )
-    atomic_u64      writeCursor         = 0;
-    alignas( HT_CACHE_LINE_SZ )
-    atomic_u64      readCursor          = 0;
 
-    u64             submitted           = 0;
-    u64             completed           = 0;
-    batch_desc      batches[ N_SLOTS ]  = {};
+    u64                     submitted           = 0;
+    u64                     completed           = 0;
+    upload_job_payload      batches[ N_SLOTS ]  = {};
 } *g_pHtBatchStreamer;
-
-std::span<u8> AllocMemFromRing( auto&& self, u64 allocSzBytes )
-{
-    u64 currWriteCursor = SysAtomicRead64<sys_fence_t::NONE>( &self.writeCursor );
-    for( ;; )
-    {
-        // NOTE: we only need to bother bc the deviceDMABuff will be vulkan mem extern which RenderDoc CANNOT handle
-        const u64 memOffset         = currWriteCursor & ( std::size( self.deviceDMABuff ) - 1 );
-        const u64 tailPadSzBytes    = ( ( memOffset + allocSzBytes ) > std::size( self.deviceDMABuff ) )
-            ? ( std::size( self.deviceDMABuff ) - memOffset ) : 0;
-
-        const u64 newWriteCursor = currWriteCursor + tailPadSzBytes + allocSzBytes;
-
-        const u64 currReadCursor = SysAtomicRead64<sys_fence_t::ACQ>( &self.readCursor );
-        if( ( newWriteCursor - currReadCursor ) > std::size( self.deviceDMABuff ) ) return {};
-
-        const u64 seenWriteCursor = SysAtomicCas64<sys_fence_t::NONE>(
-            &self.writeCursor, newWriteCursor, currWriteCursor );
-
-        if( seenWriteCursor == currWriteCursor )
-        {
-            return self.deviceDMABuff.subspan(
-                ( memOffset + tailPadSzBytes ) & ( std::size( self.deviceDMABuff ) - 1 ), allocSzBytes );
-        }
-
-        currWriteCursor = seenWriteCursor;
-    }
-}
-
 
 
 // Engine
@@ -246,14 +211,12 @@ struct helltech final : helltech_interface
 
 	im_gui_ctx							    imGuiCtx		= {};
 
-	renderer_dbg_draw					    rndDbgFlags		= {};
+	renderer_dbg_flags					    rndDbgFlags		= {};
 
     void*                                   diskAssetStore  = nullptr;
 
-	renderer_interface*                     pRenderer		= nullptr;
     // NOTE: these are hard capped, we don't care to grow free the mem OS will do it for us on program exit
     borrowed_array<gpu_instance>		    drawables		= {};
-	borrowed_array<upload_job_payload*>     jobCache		= {};
 
 	borrowed_array<ht_timed_zone>		    timedZones		= {};
 	borrowed_array<ht_pipeline_stats>	    pipelinesStats	= {};
@@ -288,7 +251,7 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
 
     mainActiveCam	= virtual_camera{ viewportDim, fovRads, zNear, IS_WORLD_RH };
     debugCam		= virtual_camera{ viewportDim, fovRads, zNear, IS_WORLD_RH };
-    pRenderer       = MakeRenderer( *pPersistentArena );
+    g_pRenderer     = MakeRenderer( *pPersistentArena );
     // NOTE: need to init before the renderer which inits the render pass
     imGuiCtx        = im_gui_ctx{ width, height };
 
@@ -296,11 +259,10 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
     diskAssetStore  = ht_os_create_file( assetFilePath, file_permission_t::READ, file_create_t::OPEN_IF_EXISTS,
         file_access_t::RAW_CONCURRENT );
 
-    pRenderer->InitBackend( hInst, hWnd );
+    g_pRenderer->InitBackend( hInst, hWnd );
 
     drawables       = borrowed_array{ ArenaNewArray<gpu_instance>( *pGameArena, MAX_INSTANCES_IN_SCENE ) };
     // NOTE: arbitrary sized for now
-    jobCache        = borrowed_array{ ArenaNewArray<upload_job_payload*>( *pGameArena, 1'000 ) };
     timedZones      = borrowed_array{ ArenaNewArray<ht_timed_zone>( *pDebugArena, 256 ) };
     pipelinesStats  = borrowed_array{ ArenaNewArray<ht_pipeline_stats>( *pDebugArena, 64 ) };
 
@@ -344,7 +306,8 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
 
     g_pHtBatchStreamer = ArenaMake<ht_batch_streamer>( *pPersistentArena, ht_batch_streamer{
         .diskQueue      = io_queue<>{ diskAssetStore, 128 * MB },
-        .deviceDMABuff  = pRenderer->GetDMABuffer()
+        .cpuStagingRing = HtMakeMirroredRing( 128 * MB ),
+        .deviceDMARing  = mpsc_byte_ring<false>{ g_pRenderer->GetDMABuffer() }
     } );
 }
 
@@ -358,21 +321,15 @@ void helltech::UploadAssets( linear_arena& scratchpadArena )
 
     std::span<const gpu_instance> nodes = gpuInstSpan.subspan( mostBytesCell.firstNodeIdx, mostBytesCell.nodeCount );
 
-    upload_job_payload*& pUploadJob = jobCache.push_back( ArenaNew<upload_job_payload>( *pPersistentArena ) );
+    upload_job_payload& uploadJob = g_pHtBatchStreamer->batches[ 0 ] = {
+        .jobArena           = g_pVirtualAllocator->AllocVirtualBlock( 16 * MB, HtCurrentThreadIdx() ),
+        .entitiesToPromote  = nodes,
+    };
 
-    pUploadJob->entitiesToPromote = nodes;
-
-    g_pJobSys->SubmitJob( [ this, pJob = pUploadJob, nodes = nodes ]( linear_arena* arena )
+    g_pJobSys->SubmitJob( [ this, pJob = &uploadJob, nodes = nodes ]()
     {
-        auto memScope = scoped_arena{ *arena };
-
-        // TODO: bleah this is disgusting
-        std::span<u8> surfMem = g_pVirtualAllocator->AllocVirtualBlock(
-            std::max<u64>( std::size( nodes ) * sizeof( surf_upload_req ), BLOCK_SZ_IN_BYTES ),
-            HtCurrentThreadIdx() );
-        auto surfUploads = borrowed_array{ std::span{ ( surf_upload_req* ) &surfMem[ 0 ], std::size( nodes ) } };
-
-        auto dmaReqs = borrowed_array{ ArenaNewArray<dma_req>( *arena, std::size( nodes ) ) };
+        auto surfReqs   = borrowed_array{ ArenaNewArray<surf_upload_req>( pJob->jobArena, std::size( nodes ) ) };
+        auto dmaReqs    = borrowed_array{ ArenaNewArray<dma_req>( pJob->jobArena, std::size( nodes ) ) };
 
         // NOTE: for now the nodes and surfaces are 1 : 1
         for( const gpu_instance& node : nodes )
@@ -384,36 +341,41 @@ void helltech::UploadAssets( linear_arena& scratchpadArena )
 
             // NOTE: for now we only need to upload lod 0 as we're testing stuff out
             const hpk_lod_desc& hpkLodLevel = hpkSurf.lods[ 0 ];
-            ht_lod_alloc_t lodAlloc = pRenderer->AllocMeshletsMem( hpkLodLevel.byteCountRaw );
+            ht_lod_alloc_t lodAlloc = g_pRenderer->AllocMeshletsMem( hpkLodLevel.byteCountRaw );
 
             gpu_surf_lod lod = {
                 .firstByteOffset_4GB    = lodAlloc.offset,
                 .meshletCount           = ( u32 ) hpkLodLevel.meshletCount
             };
 
-            std::span<u8> dmaMem = AllocMemFromRing( *g_pHtBatchStreamer, hpkLodLevel.byteCountCompressed );
+            std::span<u8> cpuStaging = g_pHtBatchStreamer->cpuStagingRing.TryPushAlloc( hpkLodLevel.byteCountCompressed );
+            HT_ASSERT( std::size( cpuStaging ) );
 
             HT_ASSERT( !g_pHtBatchStreamer->diskQueue.TryEnqueue( hpkLodLevel.firstByteOffset_64GB,
-                hpkLodLevel.byteCountCompressed, dmaMem, nullptr ) );
+                hpkLodLevel.byteCountCompressed, cpuStaging, nullptr ) );
 
-           surfUploads.push_back( {
+            surfReqs.push_back( {
                .htSurf  = gpu_pkd_surface{
                    .lod3Err = hpkSurf.lod3Errs,
                    .aabbMin = hpkSurf.aabbMin,
                    .aabbMax = hpkSurf.aabbMax,
                    .lods    = { lod }
                },
-               .nodeIdx = node.surfIdx,
+               .surfIdx = node.surfIdx,
                .hAlloc  = { lodAlloc }
-           } );
+            } );
 
+            // NOTE: this shit sucks but we're TOO lazy to alloc another one so we'll patch in the src in the
+            // decompressor thread
             dmaReqs.push_back( {
-                .srcFirstByte   = ( u64 )( &dmaMem[ 0 ] - &g_pHtBatchStreamer->deviceDMABuff[ 0 ] ),
+                .srcFirstByte   = ( u64 )( &cpuStaging[ 0 ] - &g_pHtBatchStreamer->cpuStagingRing.mem[ 0 ] ),
                 .dstFirstByte   = lodAlloc.offset,
                 .compSize       = hpkLodLevel.byteCountCompressed,
                 .rawSize        = ( u32 ) hpkLodLevel.byteCountRaw
             } );
         }
+
+        pJob->surfsToPromote = surfReqs;
 
         HT_ASSERT( !g_pHtBatchStreamer->diskQueue.Submit() );
 
@@ -422,8 +384,44 @@ void helltech::UploadAssets( linear_arena& scratchpadArena )
             cmpReqs += g_pHtBatchStreamer->diskQueue.TryDrainCompletions();
             SysThreadSleep( 5 );
         }
+        // TODO: hardcoded for now
+        pJob->deferredDeviceDMAReqs = dmaReqs;
+        // TODO: hardcoded for now
+        for( u64 ri = 0; ri < std::size( g_pHtBatchStreamer->batches[ 0 ].deferredDeviceDMAReqs ); ++ri )
+        {
+            g_pJobSys->SubmitJob([ reqId = ri ]()
+            {
+                // NOTE: this shit sucks but we're TOO lazy to alloc another one so we'll patch in the src in the
+                // decompressor thread
+                auto&       thisBatch   = g_pHtBatchStreamer->batches[ 0 ];
+                dma_req&    thisDMAReq  = thisBatch.deferredDeviceDMAReqs[ reqId ];
 
-        pRenderer->UploadMeshes( &pJob->hUploadDoneSignal, dmaReqs, *arena );
+                auto memScope = scoped_arena{ pThreadCtx->scratchArenas[ 0 ] };
+                std::span<const u8> compAsset = {
+                    &g_pHtBatchStreamer->cpuStagingRing.mem[ thisDMAReq.srcFirstByte ], thisDMAReq.compSize };
+                std::span<u8> rawAsset = HtZXCDecompressInMem( compAsset, pThreadCtx->scratchArenas[ 0 ] );
+
+                std::span<u8> dmaSrc = g_pHtBatchStreamer->deviceDMARing.TryPushAlloc( std::size( rawAsset ) );
+                HT_ASSERT( std::size( dmaSrc ) == std::size( rawAsset ) );
+                std::ranges::copy( rawAsset, &dmaSrc[ 0 ] );
+
+                thisDMAReq = {
+                    .srcFirstByte   = ( u64 )( &dmaSrc[ 0 ] - &g_pHtBatchStreamer->deviceDMARing.mem[ 0 ] ),
+                    .dstFirstByte   = thisDMAReq.dstFirstByte,
+                    .compSize       = std::size( rawAsset ),
+                    .rawSize        = thisDMAReq.rawSize
+                };
+
+                u64 thisReqIdx = SysAtomicAdd64<sys_fence_t::SEQ_CST>( // NOTE: seq bc we write to the DMA req and might miss it
+                    &thisBatch.deferredReqsDoneCount, 1 );
+                // TODO: last worker who finishes runs the deviceDMA part
+                if( thisReqIdx == std::size( thisBatch.deferredDeviceDMAReqs ) - 1 )
+                {
+                    g_pRenderer->UploadMeshes( &thisBatch.hUploadDoneSignal,
+                        thisBatch.deferredDeviceDMAReqs, pThreadCtx->scratchArenas[ 0 ] );
+                }
+            });
+        }
     } );
 
 }
@@ -454,7 +452,7 @@ void helltech::RunLoop( double elapsedTime, bool isRunning, linear_arena& scratc
 	}
 	if( inputState.IsButtonPressed( GLOB_ACTION_MAP.toggleMeshLOD ) )
 	{
-		rndDbgFlags.toggleMeshLOD = !rndDbgFlags.toggleMeshLOD;
+		rndDbgFlags.toggleSurfLOD = !rndDbgFlags.toggleSurfLOD;
 	}
 	if( inputState.IsButtonPressed( GLOB_ACTION_MAP.toggleMltLOD ) )
 	{
@@ -492,16 +490,25 @@ void helltech::RunLoop( double elapsedTime, bool isRunning, linear_arena& scratc
 
 	imGuiCtx.UpdateTimeAndInputState( ( float ) elapsedTime, inputState );
 
-	// NOTE: this is a temp thing and will work bc we have JUST 1 upload
-	if( std::size( jobCache ) )
+	// TODO: this is a temp thing and will work bc we have JUST 1 upload
+    static bool oneOffUploadPending = true;
+	if( oneOffUploadPending )
 	{
-		upload_job_payload* pPayload = jobCache[ 0 ];
-		if( pRenderer->PollJobCompletion( &pPayload->hUploadDoneSignal ) )
+		if( g_pRenderer->PollJobCompletion( &g_pHtBatchStreamer->batches[ 0 ].hUploadDoneSignal ) )
 		{
-			drawables.append_range( pPayload->entitiesToPromote );
-		    jobCache.pop_back();
+		    oneOffUploadPending = false;
 
-		    //g_pVirtualAllocator->FreeVirtualBlock( { ( u8* ) pPayload, pPayload->allocSzInBytes } );
+		    upload_job_payload* pJob = &g_pHtBatchStreamer->batches[ 0 ];
+
+		    // TODO: free mem
+		    for( const auto& surf : pJob->surfsToPromote )
+		    {
+		        gpuPkdSurfaces[ surf.surfIdx ] = surf.htSurf;
+		    }
+		    drawables.append_range( pJob->entitiesToPromote );
+
+		    g_pVirtualAllocator->FreeVirtualBlock( { pJob->jobArena.mem, pJob->jobArena.sizeInBytes } );
+		    *pJob = {};
 		}
 	}
 
@@ -514,15 +521,15 @@ void helltech::RunLoop( double elapsedTime, bool isRunning, linear_arena& scratc
 
 	frame_data frameData = {
 		.views 			= views,
-		.instances 		= {},//drawables,
-	    //.cpuSurfRefs    = cpuSurfRefs,
+		.instances 		= drawables,
+	    .gpuPkdSurfaces = gpuPkdSurfaces,
 		.frustMatrix	= frustumMat,
 		.elapsedSeconds = ( float ) elapsedTime,
 		.dbgDrawFlags	= rndDbgFlags
 	};
 
 	gpu_data gpuData = { timedZones, pipelinesStats };
-	pRenderer->HostFrames( frameData, scratchArena, gpuData );
+	g_pRenderer->HostFrames( frameData, scratchArena, gpuData );
 }
 
 helltech_interface* MakeHelltech( linear_arena& arena ) { return ArenaNew<helltech>( arena ); }

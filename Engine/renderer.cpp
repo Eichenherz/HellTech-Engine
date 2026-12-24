@@ -1522,7 +1522,7 @@ struct fwd_pass
 			VK_DYNAMIC_STATE_SCISSOR,
 			//VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
 			//VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
-			VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT
+			//VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT
 		};
 
 		gfxLambertianClay = pVkCtx->CreateGfxPipeline( shaderStages, dynamicStates, std::array{ colorFormat },
@@ -1612,18 +1612,12 @@ struct virtual_frame
 	VkSemaphore     canGetImgSema   = {};
 
 	vk_buffer       viewData        = {};
-	vk_buffer       gpuSurfRefs     = {}; // NOTE: this does the gpuMeshRefs[ node.surfId ] -----> surfDesc
     vk_buffer       gpuSurfTable    = {};
 	vk_buffer       gpuInstances    = {};
 };
 
-static virtual_frame MakeVirtualFrame(
-    u64 viewsCount,
-    u64 maxMeshes,
-    u64 maxLiveMeshes,
-    u64 instCount,
-    u32 fifIdx
-) {
+static virtual_frame MakeVirtualFrame( u64 viewsCount, u64 maxMeshes, u64 instCount, u32 fifIdx )
+{
 	fixed_string<64> name = { "Buff_VirtualFrame_ViewBuff{}", fifIdx };
 
 	vk_buffer viewData = pVkCtx->CreateBuffer( {
@@ -1633,21 +1627,12 @@ static virtual_frame MakeVirtualFrame(
 		.memProps	= buffer_mem_props::HOST_VISIBLE
 	} );
 
-    fixed_string<64> meshRefsName = { "Buff_VirtualFrame_SurfRefs{}", fifIdx };
-
-	vk_buffer gpuSurfRefs = pVkCtx->CreateBuffer( {
-		.name		= &meshRefsName[ 0 ],
-		.usageFlags	= buffer_usage::STORAGE | buffer_usage::BDA,
-		.szInBytes	= maxMeshes * sizeof( u32 ), // NOTE: should be plenty for any work size
-		.memProps	= buffer_mem_props::HOST_VISIBLE
-	} );
-
     fixed_string<64> meshTableName = { "Buff_VirtualFrame_SurfTable{}", fifIdx };
 
     vk_buffer gpuSurfTable = pVkCtx->CreateBuffer( {
         .name		= &meshTableName[ 0 ],
         .usageFlags	= buffer_usage::STORAGE | buffer_usage::BDA,
-        .szInBytes	= maxLiveMeshes * sizeof( gpu_pkd_surface ),
+        .szInBytes	= maxMeshes * sizeof( gpu_pkd_surface ),
         .memProps	= buffer_mem_props::HOST_VISIBLE
     } );
 
@@ -1663,7 +1648,6 @@ static virtual_frame MakeVirtualFrame(
 	return {
 		.canGetImgSema		= pVkCtx->CreateBinarySemaphore(),
 		.viewData			= viewData,
-	    .gpuSurfRefs        = gpuSurfRefs,
 	    .gpuSurfTable       = gpuSurfTable,
 		.gpuInstances		= gpuInstances
 	};
@@ -1731,8 +1715,7 @@ struct renderer_context final : renderer_interface
 	u32             UpdateSceneData( virtual_frame& thisVFrame, const frame_data& frameData )
     {
 	    std::ranges::copy( frameData.views, ( view_data* ) thisVFrame.viewData.hostVisible );
-	    //std::ranges::copy( surfTable.get<gpu_pkd_surface>(), ( gpu_pkd_surface* ) thisVFrame.gpuSurfTable.hostVisible );
-	    std::ranges::copy( frameData.cpuSurfRefs, ( HSURF32* ) thisVFrame.gpuSurfRefs.hostVisible );
+	    std::ranges::copy( frameData.gpuPkdSurfaces, ( gpu_pkd_surface* ) thisVFrame.gpuSurfTable.hostVisible );
 	    std::ranges::copy( frameData.instances, ( gpu_instance* ) thisVFrame.gpuInstances.hostVisible );
 
 	    return /* numValidInstances */ ( u32 ) std::size( frameData.instances );
@@ -1828,20 +1811,20 @@ void renderer_context::InitBackend( u64 hInst, u64 hWnd )
 
 	for( u32 fifIdx = 0; fifIdx < MAX_FIF; ++fifIdx )
 	{
-		vrtFrames[ fifIdx ] = MakeVirtualFrame( 4, MAX_MESHES_CAP,
-		    MAX_MESHES_IN_SCENE, MAX_INSTANCES_IN_SCENE, fifIdx );
+		vrtFrames[ fifIdx ] = MakeVirtualFrame( 4, MAX_MESHES_CAP, MAX_INSTANCES_IN_SCENE, fifIdx );
 		g_HtGpuFrameProfiler[ fifIdx ] = HtMakeGpuFrameProfiler( config.maxVkQueryCount );
 	}
 }
 
 
+/*
 // NOTE: we're hardcoding the src and dst buffs for now
 void renderer_context::UploadMeshes(
 	atomic_u64*                 hJobDoneSignal,
 	std::span<const dma_req>	dmaReqs,
 	linear_arena&               arena
 ) {
-	auto        memScope    = scoped_arena{ arena };
+	auto memScope = scoped_arena{ arena };
 
     u64 vkRegsCount = 0;
     for( const dma_req& dmaReq : dmaReqs )
@@ -1885,17 +1868,43 @@ void renderer_context::UploadMeshes(
 
 	SysAtomicWrite64<sys_fence_t::REL>( hJobDoneSignal, pVkCtx->QueueSubmit( pVkCtx->copyQueue, cmdBuff ) );
 }
+*/
+
+// NOTE: we're hardcoding the src and dst buffs for now
+void renderer_context::UploadMeshes(
+	atomic_u64*                 hJobDoneSignal,
+	std::span<const dma_req>	dmaReqs,
+	linear_arena&               arena
+) {
+	auto memScope = scoped_arena{ arena };
+
+	auto regions = borrowed_array{ ArenaNewArray<VkBufferCopy2>( memScope, std::size( dmaReqs ) ) };
+	for( const dma_req& dmaReq : dmaReqs )
+	{
+		regions.push_back( MakeVkBufferCopy2( dmaReq.srcFirstByte, dmaReq.dstFirstByte, dmaReq.rawSize ) );
+	}
+
+	vk_command_buffer cmdBuff = pVkCtx->AllocateCmdBufferForQueue( vk_queue_t::COMP );
+
+	cmdBuff.CmdBeginCmdBuffer();
+
+	cmdBuff.CmdCopyBuffer( ownedStagingBuff, megaGpuGeometryBuff, regions );
+
+	cmdBuff.CmdEndCmdBuffer();
+
+	SysAtomicWrite64<sys_fence_t::REL>( hJobDoneSignal, pVkCtx->QueueSubmit( pVkCtx->copyQueue, cmdBuff ) );
+}
 
 void renderer_context::HostFrames( const frame_data& frameData, linear_arena& scratchArena, gpu_data& gpuData )
 {
-	scoped_arena tempArena      = { scratchArena };
+	auto tempArena              = scoped_arena{ scratchArena };
 
 	const u64 currentFrameIdx	= vFrameIdx++;
 	const u32 currentFIFIdx	    = currentFrameIdx % framesInFlight;
 
 	g_CurrentFifIdx             = currentFIFIdx;
 
-    HT_ASSERT( VK_TIMEOUT > pVkCtx->TimelineTryWaitFor( pVkCtx->gpuFrameTimeline, framesInFlight, ~0ull )  );
+    HT_ASSERT( VK_TIMEOUT > pVkCtx->TimelineTryWaitFor( pVkCtx->gpuFrameTimeline, framesInFlight, ~0ull ) );
 
 	HtGetGpuFrameProfiler()->ReadbackQueries( gpuData.timedZones, gpuData.pipelinesStats );
 
@@ -1962,10 +1971,10 @@ void renderer_context::HostFrames( const frame_data& frameData, linear_arena& sc
 		.hizDesc				= hzbPass.hzbDesc,
 		.samplerDesc			= hzbPass.quadMinSamplerIdx,
 
-		.camIdx					= !frameData.dbgDrawFlags.freezeMainView ? 0u : 1u, // TODO: don't hardcode here ?
+		.camIdx					= !bool( frameData.dbgDrawFlags.freezeMainView ) ? 0u : 1u, // TODO: don't hardcode here ?
 
-	    .enableInstCull         = frameData.dbgDrawFlags.toggleInstCull,
-        .enableMltCull	        = frameData.dbgDrawFlags.toggleMltCull,
+	    .enableInstCull         = ( bool ) frameData.dbgDrawFlags.toggleInstCull,
+        .enableMltCull	        = ( bool ) frameData.dbgDrawFlags.toggleMltCull,
         .enableSurfLod	        = false, //frameData.dbgDrawFlags.toggleMeshLOD,
 	};
 

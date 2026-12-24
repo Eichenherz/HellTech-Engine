@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef HPK_COMPRESSION_H
-#define HPK_COMPRESSION_H
+#ifndef HT_COMPRESSION_H
+#define HT_COMPRESSION_H
 
 #include <ht_core_types.h>
 #include <ht_error.h>
@@ -26,15 +26,16 @@ do {                                                                            
 
 constexpr u64   ZXC_INTERNAL_COMPRESSION_LEVEL      = 3;
 
-inline zxc_cctx* HpkMakeZXCStaticContext( arena_t auto& arena, u64 compressionLevel )
+inline zxc_cctx* HtMakeZXCStaticContext( arena_t auto& arena, u64 compressionLevel )
 {
     u64       zxcSz   = zxc_static_cctx_workspace_size( ZXC_BLOCK_SIZE_MAX, ( i32 ) compressionLevel );
-    zxc_cctx* pZxcCtx = zxc_init_static_cctx( arena.Alloc( zxcSz, 64 ), zxcSz, ZXC_BLOCK_SIZE_MAX, ( i32 ) compressionLevel );
+    zxc_cctx* pZxcCtx = zxc_init_static_cctx( arena.Alloc( zxcSz, 64 ),
+        zxcSz, ZXC_BLOCK_SIZE_MAX, ( i32 ) compressionLevel );
     HT_ASSERT( pZxcCtx );
     return pZxcCtx;
 }
 
-inline std::span<u8> HpkZXCCompressFitInVrtArray(
+inline std::span<u8> HtZXCCompressFitInVrtArray(
     zxc_cctx *const     pZxcCtx,
     std::span<const u8> rawView,
     virtual_array<u8>&  vrtArray
@@ -51,7 +52,7 @@ inline std::span<u8> HpkZXCCompressFitInVrtArray(
     return copyMem.subspan( 0, compSize );
 }
 
-inline std::span<u8> HpkZXCDecompressInVrtArray( std::span<const u8> compView, virtual_array<u8>& vrtArray )
+inline std::span<u8> HtZXCDecompressInVrtArray( std::span<const u8> compView, virtual_array<u8>& vrtArray )
 {
     u64         rawSize = zxc_get_decompressed_size( &compView[ 0 ], std::size( compView ) );
     std::span   rawMem  = vrtArray.append_range( std::views::repeat( ( u8 ) 0, ( i64 ) rawSize ) );
@@ -61,14 +62,24 @@ inline std::span<u8> HpkZXCDecompressInVrtArray( std::span<const u8> compView, v
     return rawMem;
 }
 
-inline libdeflate_gdeflate_compressor* HpkMakeGDeflateContext( u64 compressionLevel )
+inline std::span<u8> HtZXCDecompressInMem( std::span<const u8> compView, arena_t auto& arena )
+{
+    u64             rawSize = zxc_get_decompressed_size( &compView[ 0 ], std::size( compView ) );
+    std::span<u8>   rawMem  = ArenaNewArray<u8>( arena, rawSize );
+
+    ZXC_CHECK( zxc_decompress( &compView[ 0 ], std::size( compView ), &rawMem[ 0 ], rawSize ) );
+
+    return rawMem;
+}
+
+inline libdeflate_gdeflate_compressor* HtMakeGDeflateContext( u64 compressionLevel )
 {
     libdeflate_gdeflate_compressor* pGDeflateCtx = libdeflate_alloc_gdeflate_compressor( ( i32 ) compressionLevel );
     HT_ASSERT( pGDeflateCtx );
     return pGDeflateCtx;
 }
 
-inline std::span<u8> HpkGDeflateCompressToVrtArray(
+inline std::span<u8> HtGDeflateCompressToVrtArray(
     libdeflate_gdeflate_compressor* pGDeflateCtx,
     std::span<const u8>             src,
     virtual_array<u8>&              vrtArray
@@ -103,4 +114,4 @@ inline std::span<u8> HpkGDeflateCompressToVrtArray(
     return outBlob.subspan( 0, pOut - &outBlob[ 0 ] );
 }
 
-#endif //!HPK_COMPRESSION_H
+#endif //!HT_COMPRESSION_H
