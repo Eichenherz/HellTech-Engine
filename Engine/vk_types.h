@@ -90,8 +90,8 @@ struct vk_renderer_config
 	VkFormat				desiredColorFormat	= VK_FORMAT_B8G8R8A8_UNORM;
 	VkFormat				desiredHiZFormat	= VK_FORMAT_R32_SFLOAT;
     u32                     maxVkQueryCount     = 1024;
-	u16             		renderWidth;
-	u16             		renderHeight;
+	u16             		renderWidth         = 0;
+	u16             		renderHeight        = 0;
 };
 
 enum vk_desc_binding_t : u32

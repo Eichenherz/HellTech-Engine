@@ -708,6 +708,8 @@ struct culling_pass_args
 	const vk_buffer&	dbgGpuInstBuff;
 	const vk_buffer&	dbgGpuInstCountBuff;
 
+    u64                 lodReadbackBmpAddr;
+
 	u32					instCount;
 
 	desc_hndl32			hizDesc;
@@ -927,6 +929,8 @@ struct culling_pass
 	        .mltDrawsBuffAddr           = mltDrawsBuff.devicePointer,
 
 	        .dispatchCmdsAddr           = dispatchIndirect.devicePointer,
+
+	        .lodReadbackBmpAddr         = args.lodReadbackBmpAddr,
 
 	        .isLatePass                 = latePass,
 	        .instCount                  = args.instCount,
@@ -1609,11 +1613,12 @@ struct fwd_pass
 
 struct virtual_frame
 {
-	VkSemaphore     canGetImgSema   = {};
+	VkSemaphore     canGetImgSema       = {};
 
-	vk_buffer       viewData        = {};
-    vk_buffer       gpuSurfTable    = {};
-	vk_buffer       gpuInstances    = {};
+	vk_buffer       viewData            = {};
+    vk_buffer       gpuSurfTable        = {};
+	vk_buffer       gpuInstances        = {};
+    vk_buffer       gpuSurfLodReadback  = {};
 };
 
 static virtual_frame MakeVirtualFrame( u64 viewsCount, u64 maxMeshes, u64 instCount, u32 fifIdx )
@@ -1645,11 +1650,21 @@ static virtual_frame MakeVirtualFrame( u64 viewsCount, u64 maxMeshes, u64 instCo
 		.memProps	= buffer_mem_props::HOST_VISIBLE
 	} );
 
+    fixed_string<64> lodReadbackName = { "Buff_VirtualFrame_SurfLodReadback{}", fifIdx };
+
+    vk_buffer gpuSurfLodReadback = pVkCtx->CreateBuffer( {
+        .name		= &lodReadbackName[ 0 ],
+        .usageFlags	= buffer_usage::STORAGE | buffer_usage::BDA,
+        .szInBytes	= ( ( maxMeshes * 4 + 31 ) / 32 ) * sizeof( u32 ), // NOTE: dw bitmap
+        .memProps	= buffer_mem_props::HOST_VISIBLE
+    } );
+
 	return {
 		.canGetImgSema		= pVkCtx->CreateBinarySemaphore(),
 		.viewData			= viewData,
 	    .gpuSurfTable       = gpuSurfTable,
-		.gpuInstances		= gpuInstances
+		.gpuInstances		= gpuInstances,
+	    .gpuSurfLodReadback = gpuSurfLodReadback
 	};
 }
 
@@ -1714,9 +1729,14 @@ struct renderer_context final : renderer_interface
 
 	u32             UpdateSceneData( virtual_frame& thisVFrame, const frame_data& frameData )
     {
+        HT_ASSERT( std::size( frameData.gpuPkdSurfaces ) <=
+            ( thisVFrame.gpuSurfTable.sizeInBytes / sizeof( gpu_pkd_surface ) ) );
+
 	    std::ranges::copy( frameData.views, ( view_data* ) thisVFrame.viewData.hostVisible );
 	    std::ranges::copy( frameData.gpuPkdSurfaces, ( gpu_pkd_surface* ) thisVFrame.gpuSurfTable.hostVisible );
 	    std::ranges::copy( frameData.instances, ( gpu_instance* ) thisVFrame.gpuInstances.hostVisible );
+        // NOTE: clear scene LOD feedback
+        std::memset( thisVFrame.gpuSurfLodReadback.hostVisible, 0, thisVFrame.gpuSurfLodReadback.sizeInBytes );
 
 	    return /* numValidInstances */ ( u32 ) std::size( frameData.instances );
     }
@@ -1755,7 +1775,7 @@ renderer_interface* MakeRenderer( linear_arena& arena ) { return ArenaNew<render
 
 void renderer_context::InitBackend( u64 hInst, u64 hWnd )
 {
-	config = { .renderWidth = SCREEN_WIDTH, .renderHeight = SCREEN_HEIGHT };
+	config = vk_renderer_config{ .renderWidth = SCREEN_WIDTH, .renderHeight = SCREEN_HEIGHT };
 
 	pVkCtx = ArenaMake<vk_context>( *pPersistentArena, VkMakeContext( hInst, hWnd, config ) );
 
@@ -1915,7 +1935,6 @@ void renderer_context::HostFrames( const frame_data& frameData, linear_arena& sc
 	u32 instCount = UpdateSceneData( thisVFrame, frameData );
 
 	vk_command_buffer thisCmdBuff = pVkCtx->AllocateCmdBufferForQueue( vk_queue_t::GFX );
-
 	thisCmdBuff.CmdBeginCmdBuffer();
 
 	HtGetGpuFrameProfiler()->GPUReadAndResetQueryPools( thisCmdBuff );
@@ -1958,29 +1977,30 @@ void renderer_context::HostFrames( const frame_data& frameData, linear_arena& sc
         .surfTableAddr  = thisVFrame.gpuSurfTable.devicePointer,
         .instAddr       = thisVFrame.gpuInstances.devicePointer,
         .viewsAddr      = thisVFrame.viewData.devicePointer,
-        //.lodRequestsAddr =
     };
     thisCmdBuff.CmdPushGlobalData( globalData, currentFIFIdx * sizeof( refGlobalData ), sizeof( refGlobalData ) );
 
 	const culling_pass_args cullPassArgs = {
 		.dbgGpuInstBuff			= dbgPass.gpuInstBuff,
-		.dbgGpuInstCountBuff	= dbgPass.gpuInstCountBuff,
+		.dbgGpuInstCountBuff    = dbgPass.gpuInstCountBuff,
+
+	    .lodReadbackBmpAddr     = thisVFrame.gpuSurfLodReadback.devicePointer,
 
 		.instCount				= instCount,
 
 		.hizDesc				= hzbPass.hzbDesc,
 		.samplerDesc			= hzbPass.quadMinSamplerIdx,
 
-		.camIdx					= !bool( frameData.dbgDrawFlags.freezeMainView ) ? 0u : 1u, // TODO: don't hardcode here ?
+		.camIdx	                = !bool( frameData.dbgDrawFlags.freezeMainView ) ? 0u : 1u, // TODO: don't hardcode here ?
 
 	    .enableInstCull         = ( bool ) frameData.dbgDrawFlags.toggleInstCull,
         .enableMltCull	        = ( bool ) frameData.dbgDrawFlags.toggleMltCull,
-        .enableSurfLod	        = false, //frameData.dbgDrawFlags.toggleMeshLOD,
+        .enableSurfLod	        = ( bool ) frameData.dbgDrawFlags.toggleSurfLOD,
 	};
 
 	HT_GPU_TIMED_ZONE( thisCmdBuff, "GPU Culling 1nd Pass", cullingPass.Execute( thisCmdBuff, cullPassArgs, false ) );
 
-	const vbuffer_pass_args vbuffPassArgs = {
+	const vbuffer_pass_args vBuffPassArgs = {
 		.depthTarget	= depthTarget,
 		.indexBuff 		= cullingPass.mergedMltIndexBuff,
 		.indexType 		= VK_INDEX_TYPE_UINT8,
@@ -1996,7 +2016,7 @@ void renderer_context::HostFrames( const frame_data& frameData, linear_arena& sc
     };
 	thisCmdBuff.CmdBarrier( HT_SYNC_EXEC_MASK_COMP_SRC, HT_SYNC_EXEC_MASK_GFX,
 		HT_SYNC_CACHE_FLUSH_MASK_SHADER, HT_SYNC_CACHE_INVAL_MASK_GFX, writeTransitions );
-	vBuffPass.DrawIndexedIndirect( thisCmdBuff, vbuffPassArgs, false );
+	vBuffPass.DrawIndexedIndirect( thisCmdBuff, vBuffPassArgs, false );
 
     ht_img_layout_transition hzbReadDepth = {
         depthTarget, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL
@@ -2012,7 +2032,7 @@ void renderer_context::HostFrames( const frame_data& frameData, linear_arena& sc
 	};
 	thisCmdBuff.CmdBarrier( HT_SYNC_EXEC_MASK_COMP_SRC, HT_SYNC_EXEC_MASK_GFX,
 		HT_SYNC_CACHE_FLUSH_MASK_SHADER, HT_SYNC_CACHE_INVAL_MASK_GFX, depthToDrawLate );
-	vBuffPass.DrawIndexedIndirect( thisCmdBuff, vbuffPassArgs, true );
+	vBuffPass.DrawIndexedIndirect( thisCmdBuff, vBuffPassArgs, true );
 
 	ht_img_layout_transition targetsToRead[] = {
 		{ depthTarget, VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL },

@@ -76,6 +76,17 @@ struct gpu_pkd_surface
     gpu_surf_lod    lods[ MAX_LOD_LEVELS_COUNT ];
 };
 
+inline u32 HtGetSurfResidentLODMask( gpu_pkd_surface surf )
+{
+    u32 resLodMask = 0;
+    resLodMask |= u32( 0u != surf.lods[ 0 ].meshletCount );
+    resLodMask |= u32( 0u != surf.lods[ 1 ].meshletCount ) << 1;
+    resLodMask |= u32( 0u != surf.lods[ 2 ].meshletCount ) << 2;
+    resLodMask |= u32( 0u != surf.lods[ 3 ].meshletCount ) << 3;
+
+    return resLodMask;
+}
+
 CONSTEXPR u64 MAX_VTX_PER_MLT	= 64;
 CONSTEXPR u64 MAX_TRIS_PER_MLT	= 128;
 CONSTEXPR u64 MLT_MAX_INDEX		= 1ull << 12;
@@ -264,7 +275,9 @@ struct culling_pass_params
     u64 mltDrawsBuffAddr;
 
     u64 dispatchCmdsAddr;
-    
+
+    u64 lodReadbackBmpAddr;
+
     u32 isLatePass;
     u32 instCount;
     u32 instCullWorkGrX;
@@ -394,10 +407,11 @@ struct global_data
 	u64 surfTableAddr;
 	u64 instAddr;
     u64 viewsAddr;
-    u64 lodRequestsAddr;
-    u64 padding0; // TODO: fix this on the CPU size
-    u64 padding1; // TODO: fix this on the CPU size
-    u64 padding2; // TODO: fix this on the CPU size
+    // TODO: fix this on the CPU size
+    u64 padding0;
+    u64 padding1;
+    u64 padding2;
+    u64 padding3;
 };
 
 STATIC_ASSERT( 64 == sizeof( global_data ), "" );

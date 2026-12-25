@@ -147,6 +147,14 @@ T AtomicAdd( device_ptr<T> ptr, T val, u64 idx = 0 )
 	return oldValue;
 }
 
+template<typename T>
+T AtomicOr( device_ptr<T> ptr, T val, u64 idx = 0 )
+{
+    T oldValue;
+    InterlockedOr( vk::BufferPointer<T>( ptr.addr + idx * sizeof( T ) ).Get(), val, oldValue );
+    return oldValue;
+}
+
 float HTLoadCoherentImageFloat( u32 imgIdx, i32x2 pix )
 {
 	return ImageReadCoherent( gRWTexture2D_float[ imgIdx ], pix, SPV_COHERENT_READ_OPERANDS,
