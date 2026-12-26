@@ -137,22 +137,22 @@ struct io_queue
         return io_queue_error::NONE;
     }
 
-    u64 TryDrainCompletions()
+    void* TryDrainCompletion()
     {
-        u64 drainedCompletions = 0;
-        for( io_request* pIoReq = nullptr; SysIoRingPollCompletion( sysIORing.hndl, ( void** ) &pIoReq ); )
-        {
-            std::span<const u8> bytesView = AsBytes( dmaReadBuff );
-            std::memcpy( pIoReq->pDstMem, &bytesView[ pIoReq->srcDmaOffsetInBytes ], pIoReq->dataSizeInBytes );
-            dmaAllocBmp.Free( pIoReq->hDmaAlloc );
-            freeReqBmp.Free( { ( u32 )( pIoReq - &ioReqsBuff[ 0 ] ), 1 } );
+        io_request* pIoReq = nullptr;
+        SysIoRingPollCompletion( sysIORing.hndl, ( void** ) &pIoReq );
 
-            ++sysReqsCompleted;
+        if( !pIoReq ) return nullptr;
 
-            ++drainedCompletions;
-        }
+        std::span<const u8> bytesView = AsBytes( dmaReadBuff );
+        std::memcpy( pIoReq->pDstMem, &bytesView[ pIoReq->srcDmaOffsetInBytes ], pIoReq->dataSizeInBytes );
+        dmaAllocBmp.Free( pIoReq->hDmaAlloc );
+        ++sysReqsCompleted;
 
-        return drainedCompletions;
+        // NOTE: defer free bc we want to return the pUserData then free the slot !
+        defer{ freeReqBmp.Free( { ( u32 )( pIoReq - &ioReqsBuff[ 0 ] ), 1 } ); };
+
+        return pIoReq->pUserData;
     }
 };
 

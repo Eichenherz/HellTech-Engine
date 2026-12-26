@@ -1708,20 +1708,19 @@ struct renderer_context final : renderer_interface
 
 	void            InitBackend( u64 hInst, u64 hWnd ) override;
 
-	bool            PollJobCompletion( atomic_u64* hJobDoneSignal ) override
+	bool            PollUploadDone( u64 waitVal ) override
 	{
 	    // TODO: don't hardcode like this; but we know the upload flow here sooooo
 	    // NOTE: device-device deps maybe ?
 	    // https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html#synchronization-semaphores-waiting
 	    // search: "The second access scope includes all memory access performed by the device"
-	    return VkGetTimelineSemaValue( pVkCtx->device, pVkCtx->copyQueue.timelineSema ) >=
-	        SysAtomicRead64<sys_fence_t::ACQ>( hJobDoneSignal );
+	    return VkGetTimelineSemaValue( pVkCtx->device, pVkCtx->copyQueue.timelineSema ) >= waitVal;
 	}
 	ht_lod_alloc_t  AllocMeshletsMem( u64 mltBlobByteCount ) override
 	{
 	    return geometryAllocator.Alloc( ( u32 ) FwdAlignPot( mltBlobByteCount + sizeof( u64 ), sizeof( u64 ) ) );
 	}
-	void            UploadMeshes( atomic_u64* hJobDoneSignal, std::span<const dma_req> dmaReqs, linear_arena& arena ) override;
+	u64             UploadMeshes( std::span<const dma_req> dmaReqs, linear_arena& arena ) override;
 
 	void            HostFrames( const frame_data& frameData, linear_arena& scratchArena, gpu_data& gpuData ) override;
 
@@ -1891,11 +1890,8 @@ void renderer_context::UploadMeshes(
 */
 
 // NOTE: we're hardcoding the src and dst buffs for now
-void renderer_context::UploadMeshes(
-	atomic_u64*                 hJobDoneSignal,
-	std::span<const dma_req>	dmaReqs,
-	linear_arena&               arena
-) {
+u64 renderer_context::UploadMeshes( std::span<const dma_req> dmaReqs, linear_arena& arena )
+{
 	auto memScope = scoped_arena{ arena };
 
 	auto regions = borrowed_array{ ArenaNewArray<VkBufferCopy2>( memScope, std::size( dmaReqs ) ) };
@@ -1912,7 +1908,7 @@ void renderer_context::UploadMeshes(
 
 	cmdBuff.CmdEndCmdBuffer();
 
-	SysAtomicWrite64<sys_fence_t::REL>( hJobDoneSignal, pVkCtx->QueueSubmit( pVkCtx->copyQueue, cmdBuff ) );
+    return /*semaDoneWaitVal*/ pVkCtx->QueueSubmit( pVkCtx->copyQueue, cmdBuff );
 }
 
 void renderer_context::HostFrames( const frame_data& frameData, linear_arena& scratchArena, gpu_data& gpuData )

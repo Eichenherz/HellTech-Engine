@@ -11,8 +11,8 @@
 template<typename RING_T, typename T>
 concept ring_buffer_t = requires( RING_T& ring, const T& val, T& out, bool( *PfnIsPoppable )( const T& ) )
 {
-    { ring.TryEmplace( val ) }              -> std::same_as<bool>;
-    { ring.TryPush( val ) }                 -> std::same_as<bool>;
+    { ring.TryEmplace( val ) }              -> std::same_as<T*>;
+    { ring.TryPush( val ) }                 -> std::same_as<T*>;
     { ring.TryPop( out ) }                  -> std::same_as<bool>;
     { ring.TryPopIf( out, PfnIsPoppable ) } -> std::same_as<bool>;
 };
@@ -45,9 +45,9 @@ struct ring_buffer : STORAGE_T
         HT_ASSERT( IsPowOf2( std::size( this->mem ) ) );
     }
 
-    bool TryEmplace( this auto&& self, auto&&... args );
-    bool TryPush( this auto&& self, auto&& v ) { return self.TryEmplace( FWD( v ) ); }
-    bool TryPop( this auto&& self, auto& out )
+    T*      TryEmplace( this auto&& self, auto&&... args );
+    T*      TryPush( this auto&& self, auto&& v ) { return self.TryEmplace( FWD( v ) ); }
+    bool    TryPop( this auto&& self, auto& out )
     {
         return self.TryPopIf( out, []( const auto& ) HT_LAMBDA_FORCEINLINE { return true; } );
     }
@@ -55,15 +55,16 @@ struct ring_buffer : STORAGE_T
 };
 
 template<typename T, storage_t<T> STORAGE_T, typename Sync_T>
-bool ring_buffer<T, STORAGE_T, Sync_T>::TryEmplace( this auto&& self, auto&&... args )
+T* ring_buffer<T, STORAGE_T, Sync_T>::TryEmplace( this auto&& self, auto&&... args )
 {
     self.lock.lock();
     defer{ self.lock.unlock(); };
 
-    if( ( self.tail - self.head ) >= std::size( self.mem ) ) return false;
-    self.mem[ self.tail & ( std::size( self.mem ) - 1 ) ] = { FWD( args )... };
+    if( ( self.tail - self.head ) >= std::size( self.mem ) ) return nullptr;
+    T& slotRef = self.mem[ self.tail & ( std::size( self.mem ) - 1 ) ];
+    slotRef = { FWD( args )... };
     ++self.tail;
-    return true;
+    return &slotRef;
 }
 
 template<typename T, storage_t<T> STORAGE_T, typename Sync_T>
@@ -94,7 +95,7 @@ template<TRIVIAL_T T>
 struct mpmc_slot_t
 {
     T           data        = {};
-    // NOTE: lap counter means how many times was the slot lapped by the ring so to say
+    // NOTE: lap counter means how many times was the slot lapped by the ring cursors so to say
     alignas( HT_CACHE_LINE_SZ )
     atomic_u64  lapCounter  = 0;
 };
@@ -104,8 +105,8 @@ struct mpmc_ring_t : STORAGE_T
 {
     static_assert( IsPow2StaticCapacity<STORAGE_T>() );
 
-    alignas( 64 ) atomic_u64 head = 0;
-    alignas( 64 ) atomic_u64 tail = 0;
+    alignas( HT_CACHE_LINE_SZ ) atomic_u64 head = 0;
+    alignas( HT_CACHE_LINE_SZ ) atomic_u64 tail = 0;
 
     mpmc_ring_t() = default;
     mpmc_ring_t( decltype( STORAGE_T::mem ) srcMem ) : STORAGE_T{ srcMem }
@@ -113,38 +114,38 @@ struct mpmc_ring_t : STORAGE_T
         HT_ASSERT( IsPowOf2( std::size( this->mem ) ) );
     }
 
-    bool TryEmplace( this auto&& self, auto&&... args );
-    bool TryPush( this auto&& self, const auto& val ) { return self.TryEmplace( val ); }
-    bool TryPopIf( this auto&& self, auto& out, auto&& PfnIsPoppable );
-    bool TryPop( this auto&& self, auto& out )
+    T*      TryEmplace( this auto&& self, auto&&... args );
+    T*      TryPush( this auto&& self, const auto& val ) { return self.TryEmplace( val ); }
+    bool    TryPopIf( this auto&& self, auto& out, auto&& PfnIsPoppable );
+    bool    TryPop( this auto&& self, auto& out )
     {
         return self.TryPopIf( out, []( const auto& ) HT_LAMBDA_FORCEINLINE { return true; } );
     }
 };
 
 template<TRIVIAL_T T, storage_t<mpmc_slot_t<T>> STORAGE_T>
-bool mpmc_ring_t<T, STORAGE_T>::TryEmplace( this auto&& self, auto&&... args )
+T* mpmc_ring_t<T, STORAGE_T>::TryEmplace( this auto&& self, auto&&... args )
 {
-    u64 head = SysAtomicRead64<sys_fence_t::ACQ>( &self.head );
+    u64 tail = SysAtomicRead64<sys_fence_t::ACQ>( &self.tail );
     for( ;; )
     {
-        auto&   slotRef = self.mem[ head & ( std::size( self.mem ) - 1 ) ];
-        u64     pushLap = 2 * ( head / std::size( self.mem ) );
+        auto&   slotRef = self.mem[ tail & ( std::size( self.mem ) - 1 ) ];
+        u64     pushLap = 2 * ( tail / std::size( self.mem ) );
         if( SysAtomicRead64<sys_fence_t::ACQ>( &slotRef.lapCounter ) == pushLap )
         {
-            if( SysAtomicCas64<sys_fence_t::SEQ_CST>( &self.head, head + 1, head ) == head )
+            if( SysAtomicCas64<sys_fence_t::SEQ_CST>( &self.tail, tail + 1, tail ) == tail )
             {
                 slotRef.data = { FWD( args )... };
-                // NOTE: + 1 bc now only the tail can lap it; otherwise we're full
+                // NOTE: + 1 bc now only the head can lap it; otherwise we're full
                 SysAtomicWrite64<sys_fence_t::REL>( &slotRef.lapCounter, pushLap + 1 );
-                return true;
+                return &slotRef.data;
             }
         }
         else
         {
-            const u64 prevHead = head;
-            head = SysAtomicRead64<sys_fence_t::ACQ>( &self.head );
-            if( prevHead == head ) return false; // NOTE: the ring hasn't moved, it's "FULL"; else head was claimed
+            const u64 prevTail = tail;
+            tail = SysAtomicRead64<sys_fence_t::ACQ>( &self.tail );
+            if( prevTail == tail ) return nullptr; // NOTE: the ring hasn't moved, it's "FULL"; else tail was claimed
         }
     }
 }
@@ -152,16 +153,16 @@ bool mpmc_ring_t<T, STORAGE_T>::TryEmplace( this auto&& self, auto&&... args )
 template<TRIVIAL_T T, storage_t<mpmc_slot_t<T>> STORAGE_T>
 bool mpmc_ring_t<T, STORAGE_T>::TryPopIf( this auto&& self, auto& out, auto&& PfnIsPoppable )
 {
-    u64 tail = SysAtomicRead64<sys_fence_t::ACQ>( &self.tail );
+    u64 head = SysAtomicRead64<sys_fence_t::ACQ>( &self.head );
     for( ;; )
     {
-        auto&   slotRef = self.mem[ tail & ( std::size( self.mem ) - 1 ) ];
-        u64     popLap  = 2 * ( tail / std::size( self.mem ) ) + 1;
+        auto&   slotRef = self.mem[ head & ( std::size( self.mem ) - 1 ) ];
+        u64     popLap  = 2 * ( head / std::size( self.mem ) ) + 1;
         if( SysAtomicRead64<sys_fence_t::ACQ>( &slotRef.lapCounter ) == popLap )
         {
             if( !PfnIsPoppable( slotRef.data ) ) return false;
 
-            if( SysAtomicCas64<sys_fence_t::SEQ_CST>( &self.tail, tail + 1, tail ) == tail )
+            if( SysAtomicCas64<sys_fence_t::SEQ_CST>( &self.head, head + 1, head ) == head )
             {
                 out = std::exchange( slotRef.data, {} );
                 SysAtomicWrite64<sys_fence_t::REL>( &slotRef.lapCounter, popLap + 1 );
@@ -170,9 +171,9 @@ bool mpmc_ring_t<T, STORAGE_T>::TryPopIf( this auto&& self, auto& out, auto&& Pf
         }
         else
         {
-            const u64 prevTail = tail;
-            tail = SysAtomicRead64<sys_fence_t::ACQ>( &self.tail );
-            if( prevTail == tail ) return false; // NOTE: "EMPTY"; else tail was claimed
+            const u64 prevHead = head;
+            head = SysAtomicRead64<sys_fence_t::ACQ>( &self.head );
+            if( prevHead == head ) return false; // NOTE: "EMPTY"; else head was claimed
         }
     }
 }
