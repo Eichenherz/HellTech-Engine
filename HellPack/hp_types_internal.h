@@ -133,7 +133,7 @@ constexpr float LOD_CUTOFF_ANGLE_RATIO      = ht::to_rads( 4.0f / 60.0f ); // NO
 constexpr float LOD_MESH_LEVEL_RATIO        = 0.25f;
 constexpr u64   LODS_PER_MESHLET            = 2; // NOTE: includes the src/lod0
 
-inline u64 HpkHashMeshKey( const hpk_mesh_name& key )
+inline u64 HpkHashMeshName( const hpk_mesh_name& key )
 {
     return ankerl::unordered_dense::hash<std::string_view>{}( key );
 }

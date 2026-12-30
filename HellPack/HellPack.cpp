@@ -395,7 +395,7 @@ constexpr char HPK_QUANT_LOD_CELL_FILE_FMT[] = "{}\\hpk_quant_LOD_cell_{}_{}_{}_
 constexpr u64 CELL_PARTITION_TARGET_TRIS   = 16 << 10;
 constexpr u64 CELL_PARTITION_MAX_TRIS      = 20 << 10;
 
-static void HpkSplitAndMergeCellWQuantLODsParallelJob( TRIVIAL_RANGE_T auto cellsSlots )
+static void HpkSplitAndMergeCellStaticGeometryParallelJob( TRIVIAL_RANGE_T auto cellsSlots )
 {
     virtual_arena&      outArena        = g_ThreadArenas[ 0 ];
     virtual_arena&      tmpArena        = g_ThreadArenas[ 1 ];
@@ -725,7 +725,7 @@ i32 main( i32 argc, char** argv  )
 
     //if( false )
     {
-        auto stage = hpk_timed_stage{ "HpkSplitAndMergeCellWQuantLODsParallelJob" };
+        auto stage = hpk_timed_stage{ "HpkSplitAndMergeCellStaticGeometryParallelJob" };
 
         auto itt_cellMergeAndSplit_section = itt_section{};
 
@@ -740,7 +740,7 @@ i32 main( i32 argc, char** argv  )
         std::vector<std::jthread> workers = {};
         for( u64 _ : std::views::iota( 0u, g_ThreadCount ) )
         {
-            workers.emplace_back( HpkSplitAndMergeCellWQuantLODsParallelJob<decltype( validCells )>, validCells );
+            workers.emplace_back( HpkSplitAndMergeCellStaticGeometryParallelJob<decltype( validCells )>, validCells );
         }
     }
 

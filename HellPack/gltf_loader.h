@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef HELLTECH_HPK_GLTF_LOADER_H
-#define HELLTECH_HPK_GLTF_LOADER_H
+#ifndef HPK_GLTF_LOADER_H
+#define HPK_GLTF_LOADER_H
 
 #include <span>
 #include <ranges>
@@ -36,13 +36,13 @@ inline raw_mesh HpkProcessGltfPrim(
     u64 primIdx = &prim - &mesh.primitives[ 0 ];
 
     return {
-        .pos     = { arena, std::from_range, hpk_strided_view<pkd_fp32x3>{ data, posAcc } },
+        .pos     = borrowed_array<pkd_fp32x3>{ arena, std::from_range, hpk_strided_view<pkd_fp32x3>{ data, posAcc } },
         .norm    = pNrmAcc ? borrowed_array<pkd_fp32x3>{
             arena, std::from_range, hpk_strided_view<pkd_fp32x3>{ data, *pNrmAcc } } : borrowed_array<pkd_fp32x3>{},
         .idx     = pIdxAcc ? HpkGltfUnpackIndices( data, *pIdxAcc, arena ) : borrowed_array<u32>{},
         .aabbMin = { posAcc.min[ 0 ], posAcc.min[ 1 ], posAcc.min[ 2 ] },
         .aabbMax = { posAcc.max[ 0 ], posAcc.max[ 1 ], posAcc.max[ 2 ] },
-        .hashed  = HpkHashMeshKey( hpk_mesh_name{ GLTF_MESH_KEY_FMT_STR, meshIdx, primIdx, mesh.name } ),
+        .hashed  = HpkHashMeshName( hpk_mesh_name{ GLTF_MESH_KEY_FMT_STR, meshIdx, primIdx, mesh.name } ),
         .topo    = raw_mesh_topology_t::MESH
     };
 }
@@ -61,9 +61,16 @@ inline void HpkGltfWalkDrawablesSubtree(
         if( ~0u != node.skin ) return;
         if( ~0u != node.mesh )
         {
-            caldera_prim_purpose_t primPurpose = data.meshes[ node.mesh ].extensions.CALDERA_mesh_purpose.purpose;
-            if( ( caldera_prim_purpose_t::NONE != primPurpose )
-                && ( caldera_prim_purpose_t::MATERIAL_PROXY != primPurpose ) ) return;
+            hpk_gltf_caldera_mesh_purpose   meshGeomDesc    = data.meshes[ node.mesh ].extensions.CALDERA_mesh_purpose;
+            caldera_prim_purpose_t          geomPurpose     = meshGeomDesc.purpose;
+            caldera_mesh_category_t         geomCategory    = meshGeomDesc.category;
+            // NOTE: why we need to draw it
+            if( ( caldera_prim_purpose_t::NONE != geomPurpose )
+                && ( caldera_prim_purpose_t::MATERIAL_PROXY != geomPurpose ) ) return;
+            // NOTE: these WILL be instanced but we skip then for now
+            using enum caldera_mesh_category_t;
+            if( ( VEGETATION == geomCategory ) || ( ROCK == geomCategory ) || ( DEBRIS == geomCategory )
+                || ( GENERATED == geomCategory ) ) return;
         }
 
         trs_t trs = GltfComposePackedTRS( parentTrs, GetTrsFromNode( node ) );
@@ -83,11 +90,8 @@ inline void HpkGltfWalkDrawablesSubtree(
                 u64 instCount = HpkGltfGetExtGpuInstCount( data, node );
                 for( u64 ii = 0; ii < instCount; ++ii )
                 {
-                    trs_t toWorld   = GltfComposePackedTRS( trs, HpkGltfGetTRSFromExtGpuInst( data, node, ii ) );
-                    //auto primKeyStr = hpk_mesh_name{ GLTF_MESH_KEY_FMT_STR, meshIdx, primIdx, meshRef.name };
-
                     flatNodes.push_back( {
-                        .toWorld = toWorld,
+                        .toWorld = GltfComposePackedTRS( trs, HpkGltfGetTRSFromExtGpuInst( data, node, ii ) ),
                         .aabbMin = aabbMin,
                         .aabbMax = aabbMax,
                         .meshKey = std::bit_cast<u64>( u32x2{ meshIdx, ( u32 ) primIdx } ),
@@ -105,4 +109,4 @@ inline void HpkGltfWalkDrawablesSubtree(
     LmbdVisitNode( rootNode, IDENTITY_TRS );
 }
 
-#endif // !HELLTECH_HPK_GLTF_LOADER_H
+#endif // !HPK_GLTF_LOADER_H

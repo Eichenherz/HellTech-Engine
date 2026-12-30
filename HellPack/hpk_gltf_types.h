@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef HELLTECH_HPK_GLTF_TYPES_H
-#define HELLTECH_HPK_GLTF_TYPES_H
+#ifndef HPK_GLTF_TYPES_H
+#define HPK_GLTF_TYPES_H
 
 #include <ht_core_types.h>
 #include <ht_error.h>
@@ -31,6 +31,21 @@ enum class caldera_prim_purpose_t : u8
     UNKNOWN
 };
 
+enum class caldera_mesh_category_t : u8
+{
+    NONE = 0,
+    MAP,
+    VEGETATION,
+    ROCK,
+    DEBRIS,
+    PROP,
+    VEHICLE,
+    ATTACHED,
+    STRUCTURAL,
+    GENERATED,
+    OTHER
+};
+
 enum class hpk_gltf_geom_type : u8 { NONE = 0, TERRAIN };
 
 enum class hpk_gltf_accessor_type : u8 { SCALAR = 0, VEC2, VEC3, VEC4, MAT2, MAT3, MAT4 };
@@ -58,7 +73,8 @@ struct hpk_gltf_caldera_player_samples
 
 struct hpk_gltf_caldera_mesh_purpose
 {
-    caldera_prim_purpose_t purpose = caldera_prim_purpose_t::NONE;
+    caldera_prim_purpose_t  purpose     = caldera_prim_purpose_t::NONE;
+    caldera_mesh_category_t category    = caldera_mesh_category_t::NONE;
 };
 
 struct hpk_gltf_caldera_geom_type
@@ -276,6 +292,28 @@ struct glz::meta<caldera_prim_purpose_t>
     };
 };
 
+template<>
+struct glz::meta<caldera_mesh_category_t>
+{
+    using enum caldera_mesh_category_t;
+    static constexpr std::array keys = {
+        "map"sv,
+        "vegetation"sv,
+        "rock"sv,
+        "debris"sv,
+        "prop"sv,
+        "vehicle"sv,
+        "attached"sv,
+        "structural"sv,
+        "generated"sv,
+        "other"sv
+    };
+    static constexpr std::array value = {
+        MAP, VEGETATION, ROCK, DEBRIS, PROP, VEHICLE, ATTACHED, STRUCTURAL, GENERATED, OTHER
+    };
+};
+
+// TODO: remnove this one
 template<>
 struct glz::meta<hpk_gltf_geom_type>
 {
@@ -504,4 +542,4 @@ hpk_gltf_data HpkGltfParseFromBytes( std::span<const u8> bytes, arena_t auto& ar
     return data;
 }
 
-#endif //!HELLTECH_HPK_GLTF_TYPES_H
+#endif //!HPK_GLTF_TYPES_H
