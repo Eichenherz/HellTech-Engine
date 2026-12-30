@@ -589,7 +589,8 @@ void ht_os_close_file( void* hFile ) { WIN_CHECK( CloseHandle( hFile ) ); }
 void ht_delete_file_by_handle( void* hFile )
 {
     FILE_DISPOSITION_INFO_EX info = { .Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS };
-    WIN_CHECK( SetFileInformationByHandle( hFile, FileDispositionInfoEx, &info, sizeof( info ) ) );
+    WIN_CHECK( SetFileInformationByHandle( hFile, FileDispositionInfoEx,
+        &info, sizeof( info ) ) );
 }
 
 std::span<const u8> HtOsCreateROFileMapping( void* hFile )
@@ -793,7 +794,7 @@ u64 SysFileGetTimestamp( void* hFile )
 // ---------------------------------------------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------------------------------------------
-#define THREAD_CALLING_CONV WINAPI
+#define HT_THREAD_CALLING_CONV WINAPI
 #include <System/sys_thread.h>
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -804,7 +805,7 @@ sys_thread SysCreateThread( u64	stackSize, PfnSysThreadProc ThreadProc, void* pD
 		pData, 0, &threadId );
 	WIN_CHECK( INVALID_HANDLE_VALUE != hThread );
 
-	if( name ) SysNameThread( ( u64 ) hThread, name );
+	if( name ) { SysNameThread( ( u64 ) hThread, name ); }
 
 	return {
 		.hndl		= ( u64 ) hThread,
@@ -828,13 +829,13 @@ void SysNameThread( u64 hThread, const wchar_t* name )
 u64 SysGetCpuFreq()
 {
 	LARGE_INTEGER freq;
-	QueryPerformanceFrequency( &freq );
+	WIN_CHECK( QueryPerformanceFrequency( &freq ) );
 	return freq.QuadPart;
 }
 u64 SysTicks()
 {
 	LARGE_INTEGER tick;
-	QueryPerformanceCounter( &tick );
+	WIN_CHECK( QueryPerformanceCounter( &tick ) );
 	return tick.QuadPart;
 }
 // ---------------------------------------------------------------------------------------------------------------
@@ -848,7 +849,7 @@ void SysWriteToStdStream( const char* str, sys_stream_t streamType )
 	HANDLE hStream = INVALID_HANDLE_VALUE;
 	if( sys_stream_t::OUTPUT == streamType )	hStream = GetStdHandle( STD_OUTPUT_HANDLE );
 	else if( sys_stream_t::ERR == streamType )	hStream = GetStdHandle( STD_ERROR_HANDLE );
-	DWORD lpNumberOfBytesWritten;
+	DWORD lpNumberOfBytesWritten = 0;
 	WriteFile( hStream, str, ( DWORD ) strlen( str ), &lpNumberOfBytesWritten, nullptr );
 }
 void SysErrMsgBox( const char* str )

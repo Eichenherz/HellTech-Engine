@@ -12,6 +12,12 @@
 #include <ht_vec_types.h>
 #include <ht_error.h>
 
+namespace ht
+{
+    template<TRIVIAL_T T>
+    constexpr u64 countr_zero( T x ) { return __builtin_ctzg( x, ( int ) bit_cnt<T>() ); }
+}
+
 constexpr u64 GB = 1ull << 30;
 constexpr u64 MB = 1ull << 20;
 constexpr u64 KB = 1ull << 10;
@@ -63,6 +69,8 @@ constexpr u64 FirstUnsetMask64( u64 mask ) { return ~mask & ( mask + 1 ); }
 // NOTE: mask 0b0011'0100, -mask 0b1100'1100, AND -> 0b0000'0100
 // NOTE: 1 bit run case; 0 for an empty mask
 constexpr u64 FirstSetMask64( u64 mask ) { return mask & ( 0ull - mask ); }
+template<TRIVIAL_T T>
+constexpr T FirstSetMask( T mask ) { return mask & ( T{} - mask ); }
 
 // NOTE: bit_floor is 1 << Log2Floor( mask ), ie lzcnt/ bsr
 // mask 0b0011'0100, top 1 sits at idx 5, so 1 << 5 -> 0b0010'0000
@@ -98,20 +106,23 @@ constexpr u64 FindSmall14RunMask64( u64 mask, u64 runLen ) // NOTE: same as 1-4 
     return ( ( 1ull << runLen ) - 1 ) * FirstSetMask64( mask );
 }
 // NOTE: hacker's delight https://github.com/hcs0/Hackers-Delight/blob/master/ffstr1.c.txt ffstr12
-constexpr u64 FindNBitRunMask64( u64 mask, u64 runLen )
+template<TRIVIAL_T T>
+constexpr T FindNBitRunMask( T mask, u64 runLen )
 {
-    HT_ASSERT( runLen > 0 && runLen <= 64 );
+    constexpr u64 BIT_CNT   = bit_cnt<T>();
+    constexpr u64 FOLD_CNT  = std::countr_zero( BIT_CNT );
 
-    u64 folded  = mask;
+    HT_ASSERT( runLen > 0 && runLen <= BIT_CNT );
+
+    T   folded  = mask;
     u64 foldLen = runLen;
-    // NOTE: log2( bit_width( u64 ) ) == 6
-    for( u64 foldIdx = 0; foldIdx < 6; ++foldIdx ) //while( foldLen > 1 )
+    for( u64 foldIdx = 0; foldIdx < FOLD_CNT; ++foldIdx ) //while( foldLen > 1 )
     {
         u64 foldShift   = foldLen >> 1;
         folded          &= folded >> foldShift;
         foldLen         -= foldShift;
     }
-    return ( BIT_NPOS >> ( 64 - runLen ) ) * FirstSetMask64( folded );
+    return ( ~T{} >> ( BIT_CNT - runLen ) ) * FirstSetMask( folded );
 }
 
 constexpr u64 Log2Floor( u64 num ) { return std::bit_width( num ) - 1; }

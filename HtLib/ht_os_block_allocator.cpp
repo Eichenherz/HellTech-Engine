@@ -64,7 +64,7 @@ ht_virt_alloc ht_virtual_allocator::AllocVirtualBlock( u64 requestSzInBytes, u64
     auto LmbdGetReservedMaskCas = [ footprintInBlocks ]( u64 bin ) HT_LAMBDA_FORCEINLINE -> u64
     {
         // NOTE: Find...RunMask64 funcs work with our inverse conventions, ie 1 is taken 0 is free
-        return FindNBitRunMask64( ~bin, footprintInBlocks );
+        return FindNBitRunMask( ~bin, footprintInBlocks );
     };
 
     // NOTE: we begin at a threadIdx offset to avoid some contention

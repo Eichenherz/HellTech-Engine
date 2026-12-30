@@ -35,7 +35,7 @@ inline void Win32WriteLastErr( LPTSTR lpsLineFile )
 #define WIN_CHECK( winExpr )												\
 do{																			\
     constexpr char WIN_ERR_STR[] = RUNTIME_ERR_LINE_FILE_STR"\nWIN_ERR: ";	\
-    if( !bool( winExpr ) )													\
+    if( !bool( winExpr ) ) [[ unlikely ]]                                   \
     {																		\
         Win32WriteLastErr( ( LPSTR ) WIN_ERR_STR );							\
         std::abort();														\

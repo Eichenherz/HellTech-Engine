@@ -22,6 +22,21 @@ using i64   = int64_t;
 #ifdef __clang__ // NOTE: bc it gives us logical, bitwise and arithmetic operators for "free"
 using u128  = unsigned __int128;
 using i128  = __int128;
+
+// NOTE: bc using and typedef are actually aliases,
+// NOT new types the compiler will drop the "aliased" alignment for templates.
+// So we need a struct until as strong_typedef or similar appears
+using u256 __attribute__(( aligned( 32 ) )) = unsigned _BitInt( 256 );
+
+struct alignas( 32 ) u256_t
+{
+    u256 qqword; // NOTE: means Quad Quad Word
+
+    constexpr u256_t() = default;
+    constexpr u256_t( u256 x ) : qqword{ x } {}
+    constexpr operator u256&() { return qqword; }
+    constexpr operator const u256&() const { return qqword; }
+};
 #else
 struct alignas( 16 ) u128
 {
@@ -52,7 +67,7 @@ template<typename T>
 concept TRIVIAL_T = std::is_trivially_destructible_v<T> && std::is_trivially_copyable_v<T>;
 
 template<typename T>
-consteval T BitCount() { return sizeof( T ) * 8; }
+consteval u64 bit_cnt() { return sizeof( T ) * 8; }
 
 struct byte_range
 {

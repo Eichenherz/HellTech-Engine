@@ -11,11 +11,11 @@ struct sys_thread
     u32	threadId;
 };
 
-#ifndef THREAD_CALLING_CONV
-#define THREAD_CALLING_CONV
+#ifndef HT_THREAD_CALLING_CONV
+#define HT_THREAD_CALLING_CONV
 #endif
 
-using PfnSysThreadProc = u32( THREAD_CALLING_CONV * )( void* );
+using PfnSysThreadProc = u32( HT_THREAD_CALLING_CONV * )( void* );
 
 sys_thread  SysCreateThread( u64 stackSize, PfnSysThreadProc ThreadProc, void* pData, const wchar_t* name );
 void        SysThreadSleep( u32 milliSecs );

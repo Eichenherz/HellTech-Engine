@@ -178,6 +178,14 @@ bool mpmc_ring_t<T, STORAGE_T>::TryPopIf( this auto&& self, auto& out, auto&& Pf
     }
 }
 
+template<TRIVIAL_T T, storage_t<mpmc_slot_t<T>> STORAGE_T>
+u64 HtRingSlotIdx( const mpmc_ring_t<T, STORAGE_T>& ring, const T* pData )
+{
+    using slot_t = mpmc_slot_t<T>;
+    const slot_t* pSlot = ( const slot_t* )( ( const u8* ) pData - offsetof( slot_t, data ) );
+    return pSlot - &ring.mem[ 0 ];
+}
+
 template<TRIVIAL_T T, u64 N>
 using fixed_mpmc_ringbuff = mpmc_ring_t<T, inline_storage<mpmc_slot_t<T>, N>>;
 

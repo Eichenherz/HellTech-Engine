@@ -10,25 +10,26 @@
 
 #include <ht_memory.h>
 
+// NOTE: all our bmps use the following convention: 0 == free; 1 == taken
+
 struct atomic_bitmap
 {
-    struct hndl
+    struct hndl32
     {
         u32 firstSlotIdx    : 25    = 0; // NOTE: 32 million slots !
         u32 sizeInSlots     : 7     = 0; // NOTE: it goes from 1 to 64 !
 
-        constexpr bool operator==( const hndl& ) const = default;
-        constexpr operator bool() const { return hndl{} != *this; }
+        constexpr bool operator==( const hndl32& ) const = default;
+        constexpr operator bool() const { return hndl32{} != *this; }
     };
 
-    // NOTE: 0 means free; 1 means taken
     std::span<atomic_u64>   bmp         = {};
     //atomic_u64              slotsInUse  = 0;
 
     atomic_bitmap() = default;
     atomic_bitmap( std::span<atomic_u64> mem ) : bmp{ mem } { HT_ASSERT( std::size( mem ) * 64 <= ( 1ull << 25 ) ); }
 
-    hndl Alloc( u32 sizeInSlots )
+    hndl32 Alloc( u32 sizeInSlots )
     {
         for( atomic_u64& qword : bmp )
         {
@@ -36,7 +37,7 @@ struct atomic_bitmap
             for( ;; )
             {
                 // NOTE: Find...RunMask64 funcs work with our inverse conventions, ie 1 is taken 0 is free
-                u64 currMask = FindNBitRunMask64( ~originalVal, sizeInSlots );
+                u64 currMask = FindNBitRunMask( ~originalVal, sizeInSlots );
                 if( 0 == currMask ) break;
 
                 u64 newVal = originalVal ^ currMask;
@@ -57,7 +58,7 @@ struct atomic_bitmap
         return {};
     }
 
-    void Free( hndl hAlloc )
+    void Free( hndl32 hAlloc )
     {
         u64 qwordIdx    = hAlloc.firstSlotIdx >> 6;
         u64 fstBitIdx   = hAlloc.firstSlotIdx & 63;
@@ -70,43 +71,50 @@ struct atomic_bitmap
     }
 };
 
+struct simd_bitmap
+{
+    struct hndl32
+    {
+        u32 firstSlotIdx    : 21   = 0; // NOTE: 2 million slots ! ie 8 GBs at 4 KBs min per page/slot
+        u32 sizeInSlots     : 9    = 0; // NOTE: it goes from 1 to 256 !
+
+        constexpr bool operator==( const hndl32& ) const = default;
+        constexpr operator bool() const { return hndl32{} != *this; }
+    };
+
+    std::span<u256_t> bmp = {};
+
+    hndl32 Alloc( u32 sizeInSlots )
+    {
+        for( u256_t& qqword : bmp ) // NOTE: Quad Quad Word
+        {
+            if( ~u256{} == qqword ) continue;
+
+            u256 runMask = FindNBitRunMask( ~qqword, sizeInSlots );
+            if( u256{} != runMask )
+            {
+                qqword |= runMask;
+
+                u32 slotIdx = ( u32 )( &qqword - &bmp[ 0 ] ) * 256 + ( u32 ) ht::countr_zero( runMask );
+                return { .firstSlotIdx = slotIdx, .sizeInSlots = sizeInSlots };
+            }
+        }
+
+        return {};
+    }
+
+    void Free( hndl32 hAlloc )
+    {
+        u64     qqwordBinIdx    = hAlloc.firstSlotIdx >> 8;
+        u64     qqwordBitIdx    = hAlloc.firstSlotIdx & 255;
+        u256    toFreeMask      = ( ~u256{} >> ( 256 - hAlloc.sizeInSlots ) ) << qqwordBitIdx;
+        bmp[ qqwordBinIdx ] &= ~toFreeMask;
+    }
+};
+
+
 // NOTE: for a high perf bmp allocator we might wanna not just cache align stuff
 // ( like our block allocator does already ), but also use SIMD256 or more to search for free slots.
 // We might also want a 2nd layer bmp to speed the search
-struct simd256_slot_bitmap
-{
-    // NOTE: zero means free; 1 means taken
-    std::span<u64x4>        bmp              = {};
-
-    simd256_slot_bitmap() = default;
-    simd256_slot_bitmap( u64 elemCount ) : bmp{ ht_virtual_new_array<u64x4>( ( elemCount + 255 ) / 256 ) } {}
-
-    u64 Alloc()
-    {
-        for( u64x4& qword4 : bmp )
-        {
-            bool4 mask4 = ht::vec_cast<bool4>( ~0ull == qword4 );
-            if( ht::all( mask4 ) ) continue;
-            // NOTE: essentially bool4: 0b0000'DATA & 0b0000'1111
-            u32 laneBits            = std::bit_cast<u8>( mask4 ) & 0xF;
-            u32 firstLaneWithFree   = std::countr_one( laneBits );
-            u64 freeSlotIdx         = std::countr_one( qword4[ firstLaneWithFree ] );
-
-            qword4[ firstLaneWithFree ] |= qword4[ firstLaneWithFree ] + 1;
-
-            return ( &qword4 - &bmp[ 0 ] ) * 256 + firstLaneWithFree * 64 + freeSlotIdx;
-        }
-
-        return ~0ull;
-    }
-
-    void Free( u64 slotIdx )
-    {
-        u64 qword4BucketIdx = slotIdx / 256;
-        u64 qword4LaneIdx   = ( slotIdx / 64 ) & 3;
-        u64 qwordBitIdx     = slotIdx & 63;
-        bmp[ qword4BucketIdx ][ qword4LaneIdx ] &= ~( 1ull << qwordBitIdx );
-    }
-};
 
 #endif //!HT_ATOMIC_BITMAP_H
