@@ -9,8 +9,12 @@
 #include <ht_utils.h>
 
 #include <ht_atomic_bitmap.h>
-
+#include <ht_array.h>
 #include <System/sys_disk_io.h>
+
+// NOTE: these 2 values are hardcoded in the win kernel as max but it is simplest to just write them here
+constexpr u64 IO_QUEUE_SUB_SLOT_NUM = 0x10000;
+constexpr u64 IO_QUEUE_CMP_SLOT_NUM = 0x20000;
 
 enum class io_queue_error : u32
 {
@@ -45,10 +49,7 @@ struct io_queue
     io_queue( void* hFile, std::span<u8> dmaReadBuff ) :
         //// NOTE: we enforce the dmaMem to be a 64 DMA_SLOT ... in order to fully cover the dmaBMP words.
         //// This is equally correct as the serve X bytes case BUT simplifies the logic inside.
-
-        // NOTE: these 2 values are hardcoded in the win kernel as max but it is simplest to just write them here
-        // bc we then enforce out alignment of 256 bits non intrusively
-        sysIORing{ SysMakeIoRing( 0x10000, 0x20000,
+        sysIORing{ SysMakeIoRing( IO_QUEUE_SUB_SLOT_NUM, IO_QUEUE_CMP_SLOT_NUM,
             hFile, AsBytesWritable( dmaReadBuff ) ) },
         ioReqsBuff{ ht_virtual_new_array<io_request>( sysIORing.submissionQueueSize ) },
         freeReqIdxStack{ ht_virtual_new_array<u32>( sysIORing.submissionQueueSize ), std::from_range,
@@ -100,7 +101,7 @@ struct io_queue
         io_request* pIoReq = nullptr;
         if( !SysIoRingPollCompletion( sysIORing.hndl, ( void** ) &pIoReq ) ) return 0;
 
-        HT_ASSERT( !pIoReq );
+        HT_ASSERT( pIoReq );
 
         ++sysReqsCompleted;
 

@@ -70,8 +70,8 @@ ht_virt_alloc ht_virtual_allocator::AllocVirtualBlock( u64 requestSzInBytes, u64
     // NOTE: we begin at a threadIdx offset to avoid some contention
     //     t0     t1
     // [ chk0 ][ chk1 ]
-    u64 binCount = std::size( chunkMap ) * BINS_PER_CHUNK;
-    u64 threadOffset = threadIdx * BINS_PER_CHUNK;
+    u64 binCount        = std::size( chunkMap ) * BINS_PER_CHUNK;
+    u64 threadOffset    = threadIdx * BINS_PER_CHUNK;
     for( u64 binIdx = 0; binIdx < binCount; binIdx++ )
     {
         u64 threadBinIdx = ( binIdx + threadOffset ) % binCount;
@@ -113,9 +113,9 @@ void ht_virtual_allocator::FreeVirtualBlock( ht_virt_alloc alloc )
     // NOTE: decrement here to avoid losing this state and having alloc count the commit again
     SysAtomicAdd64<sys_fence_t::NONE>( &committedInBytes, -( i64 ) ( blockCount * BLOCK_SZ_IN_BYTES ) );
 
-    u64 offInBlocks = ( pAlloc - pMemBase ) / BLOCK_SZ_IN_BYTES;
-    u64 binIdx      = offInBlocks / BLOCKS_PER_BIN;
-    u64 bitIdx      = offInBlocks % BLOCKS_PER_BIN;
+    u64 firstBlkOff = ( pAlloc - pMemBase ) / BLOCK_SZ_IN_BYTES;
+    u64 binIdx      = firstBlkOff / BLOCKS_PER_BIN;
+    u64 bitIdx      = firstBlkOff % BLOCKS_PER_BIN;
 
     HT_ASSERT( blockCount && ( ( blockCount + bitIdx ) <= 64 ) );
     const u64 binCommittedBlocksMask = ( BIT_NPOS >> ( 64 - blockCount ) ) << bitIdx;
@@ -128,8 +128,8 @@ ht_virtual_allocator HtMakeVirtualAllocator()
 {
     u64     chunkMapSzInBytes   = FwdAlignPot( CHUNK_REGION_ELEM_COUNT * sizeof( ht_virtual_chunk ),
         OS_COMMIT_PAGE_SIZE_IN_BYTES );
-    u64     reservedInBytes      = CHUNK_REGION_CAP_IN_BYTES + DEDICATED_REGION_CAP_IN_BYTES;
-    void*   pMemBase             = ht_os_virtual_reserve( reservedInBytes );
+    u64     reservedInBytes     = CHUNK_REGION_CAP_IN_BYTES + DEDICATED_REGION_CAP_IN_BYTES;
+    void*   pMemBase            = ht_os_virtual_reserve( reservedInBytes );
     HT_ASSERT( FwdAlignPot( ( u64 ) pMemBase, HT_INTERNAL_ALIGNMENT ) == ( u64 ) pMemBase );
 
     return {

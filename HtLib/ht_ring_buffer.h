@@ -192,7 +192,7 @@ using fixed_mpmc_ringbuff = mpmc_ring_t<T, inline_storage<mpmc_slot_t<T>, N>>;
 template<TRIVIAL_T T>
 using mpmc_ringbuff = mpmc_ring_t<T, borrowed_storage<mpmc_slot_t<T>>>;
 
-inline std::span<u8> AllocMemFromRingNonMirrored( auto&& self, u64 allocSzBytes )
+inline std::span<u8> MPSCRingAllocMemNonMirrored( auto&& self, u64 allocSzBytes )
 {
     u64 currWriteCursor = SysAtomicRead64<sys_fence_t::NONE>( &self.writeIdx );
     for( ;; )
@@ -219,7 +219,7 @@ inline std::span<u8> AllocMemFromRingNonMirrored( auto&& self, u64 allocSzBytes 
     }
 }
 
-inline std::span<u8> AllocMemFromRingMirrored( auto&& self, u64 allocSzBytes )
+inline std::span<u8> MPSCRingAllocMemMirrored( auto&& self, u64 allocSzBytes )
 {
     u64 currWriteCursor = SysAtomicRead64<sys_fence_t::NONE>( &self.writeIdx );
 
@@ -256,8 +256,8 @@ struct mpsc_byte_ring
     // NOTE: returns empty span on out-of-memory
     std::span<u8> TryPushAlloc( this auto&& self, u64 allocSzBytes )
     {
-        if constexpr( IS_MIRRORED ) return AllocMemFromRingMirrored( self, allocSzBytes );
-        else return AllocMemFromRingNonMirrored( self, allocSzBytes );
+        if constexpr( IS_MIRRORED ) return MPSCRingAllocMemMirrored( self, allocSzBytes );
+        else return MPSCRingAllocMemNonMirrored( self, allocSzBytes );
     }
 };
 
@@ -270,5 +270,75 @@ inline mirrored_mpsc_byte_ring HtMakeMirroredRing( u64 physicalSzBytes )
     return { .mem = { ( u8* ) ht_os_virtual_alloc_mirrored( physicalSzBytes ), sizeInBytes } };
 }
 
+
+inline std::span<u8> SPSCRingReserveNonMirrored( auto&& self, u64 allocSzBytes )
+{
+    u64 currWriteCursor = SysAtomicRead64<sys_fence_t::ACQ>( &self.writeIdx );
+    // NOTE: we only need to bother bc the mem will be vulkan mem extern which RenderDoc CANNOT handle
+    u64 memOffset       = currWriteCursor & ( std::size( self.mem ) - 1 );
+    u64 tailPadSzBytes  = ( ( memOffset + allocSzBytes ) > std::size( self.mem ) )
+                            ? ( std::size( self.mem ) - memOffset ) : 0;
+    u64 newWriteCursor  = currWriteCursor + tailPadSzBytes + allocSzBytes;
+    if( ( newWriteCursor - self.cachedReadIdx ) > std::size( self.mem ) )
+    {
+        self.cachedReadIdx = SysAtomicRead64<sys_fence_t::ACQ>( &self.readIdx );
+        if( ( newWriteCursor - self.cachedReadIdx ) > std::size( self.mem ) ) return {};
+    }
+
+    SysAtomicAdd64<sys_fence_t::NONE>( &self.writeIdx, tailPadSzBytes + allocSzBytes );
+
+    return { &self.mem[ ( memOffset + tailPadSzBytes ) & ( std::size( self.mem ) - 1 ) ], allocSzBytes };
+}
+
+inline std::span<u8> SPSCRingReserveMirrored( auto&& self, u64 allocSzBytes )
+{
+    u64 currWriteCursor = SysAtomicRead64<sys_fence_t::ACQ>( &self.writeIdx );
+    u64 newWriteCursor  = currWriteCursor + allocSzBytes;
+    u64 buffByteCount   = std::size( self.mem );
+    if( ( newWriteCursor - self.cachedReadIdx ) > buffByteCount )
+    {
+        self.cachedReadIdx = SysAtomicRead64<sys_fence_t::ACQ>( &self.readIdx );
+        if( ( newWriteCursor - self.cachedReadIdx ) > buffByteCount ) return {};
+    }
+
+    SysAtomicAdd64<sys_fence_t::NONE>( &self.writeIdx, allocSzBytes );
+
+    u64 memOffset = currWriteCursor & ( buffByteCount - 1 );
+    return { &self.mem[ memOffset ], allocSzBytes };
+}
+
+template<bool IS_MIRRORED>
+struct spsc_byte_ring
+{
+    std::span<u8>   mem             = {};
+
+    alignas( HT_CACHE_LINE_SZ )
+    atomic_u64      writeIdx        = 0;
+    u64             cachedReadIdx   = 0;
+
+    alignas( HT_CACHE_LINE_SZ )
+    atomic_u64      readIdx         = 0;
+    u64             cachedWriteIdx  = 0;
+
+    // NOTE: returns empty span on out-of-memory
+    std::span<u8> TryReserve( this auto&& self, u64 allocSzBytes )
+    {
+        if constexpr( IS_MIRRORED ) return SPSCRingReserveMirrored( self, allocSzBytes );
+        else return SPSCRingReserveNonMirrored( self, allocSzBytes );
+    }
+
+    void Release( this auto&& self, u64 allocSzBytes )
+    {
+        u64 numBytesToRelease = allocSzBytes;
+        if constexpr( !IS_MIRRORED )
+        {
+            u64 memOffset = SysAtomicRead64<sys_fence_t::NONE>( &self.readIdx ) & ( std::size( self.mem ) - 1 );
+            u64 tailPadSzBytes = ( ( memOffset + allocSzBytes ) > std::size( self.mem ) )
+                ? ( std::size( self.mem ) - memOffset ) : 0;
+            numBytesToRelease = tailPadSzBytes + allocSzBytes;
+        }
+        SysAtomicAdd64<sys_fence_t::REL>( &self.readIdx, numBytesToRelease );
+    }
+};
 
 #endif // !HT_RING_BUFFER_H

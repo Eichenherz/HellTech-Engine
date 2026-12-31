@@ -1,7 +1,7 @@
 #pragma once
 
-#ifndef __HT_MEM_ARENA_H__
-#define __HT_MEM_ARENA_H__
+#ifndef HT_MEM_ARENA_H
+#define HT_MEM_ARENA_H
 
 #include <array>
 #include <iterator>
@@ -65,9 +65,9 @@ struct linear_arena
     {
         HT_ASSERT( mem && sizeInBytes && IsAlignedToPot( ( u64 ) mem, OS_RESERVE_PAGE_SIZE_IN_BYTES ) );
     }
-    linear_arena( std::span<u8> alloc ) : mem{ std::data( alloc ) }, sizeInBytes{ std::size( alloc ) }
+    linear_arena( std::span<u8> alloc ) : mem{ &alloc[ 0 ] }, sizeInBytes{ std::size( alloc ) }
     {
-        HT_ASSERT( ( nullptr != mem ) && ( 0 != sizeInBytes ) );
+        HT_ASSERT( mem && sizeInBytes );
     }
 
     u64     Mark() const { return offsetInBytes; }
@@ -105,35 +105,6 @@ struct linear_arena
     }
 };
 
-
-template<typename T>
-T* ArenaNew( arena_t auto& arena ) { return new ( arena.Alloc( sizeof( T ), alignof( T ) ) ) T; }
-
-template<typename T>
-T* ArenaMake( arena_t auto& arena, auto&&... args )
-{
-	return new ( arena.Alloc( sizeof( T ), alignof( T ) ) ) T{ FWD( args )... };
-}
-
-template<typename T>
-std::span<T> ArenaNewArray( arena_t auto& arena, u64 elemCount )
-{
-	// NOTE: otherwise C++ adds 8 bytes top of our alloc
-	static_assert( std::is_trivially_destructible_v<T> );
-	return { new ( arena.Alloc( sizeof( T ) * elemCount, alignof( T ) ) ) T[ elemCount ], elemCount };
-}
-
-template<typename T>
-std::span<T> ArenaNewArray( arena_t auto& arena, u64 elemCount, auto&& PfnCtor )
-{
-    // NOTE: this doesn't run ctors
-    std::span<T> array = { ( T* ) arena.Alloc( sizeof( T ) * elemCount, alignof( T ) ), elemCount };
-    for( T& elem : array )
-    {
-        new ( &elem ) T{ PfnCtor() };
-    }
-    return array;
-}
 
 // TODO: fold into scoped_arena
 template<arena_t Arena>
@@ -212,6 +183,36 @@ struct virtual_arena : linear_arena
         return szStretched;
     }
 };
+
+
+template<typename T>
+T* ArenaNew( arena_t auto& arena ) { return new ( arena.Alloc( sizeof( T ), alignof( T ) ) ) T; }
+
+template<typename T>
+T* ArenaMake( arena_t auto& arena, auto&&... args )
+{
+	return new ( arena.Alloc( sizeof( T ), alignof( T ) ) ) T{ FWD( args )... };
+}
+
+template<typename T>
+std::span<T> ArenaNewArray( arena_t auto& arena, u64 elemCount )
+{
+	// NOTE: otherwise C++ adds 8 bytes top of our alloc
+	static_assert( std::is_trivially_destructible_v<T> );
+	return { new ( arena.Alloc( sizeof( T ) * elemCount, alignof( T ) ) ) T[ elemCount ], elemCount };
+}
+
+template<typename T>
+std::span<T> ArenaNewArray( arena_t auto& arena, u64 elemCount, auto&& PfnCtor )
+{
+    // NOTE: this doesn't run ctors
+    std::span<T> array = { ( T* ) arena.Alloc( sizeof( T ) * elemCount, alignof( T ) ), elemCount };
+    for( T& elem : array )
+    {
+        new ( &elem ) T{ PfnCtor() };
+    }
+    return array;
+}
 
 template<typename S, typename ELEM_T>
 concept storage_t = std::ranges::contiguous_range<decltype( S::mem )>
@@ -325,4 +326,4 @@ static_assert(
     storage_t<virtual_storage<u8>, u8>
 );
 
-#endif // !__HT_MEM_ARENA_H__
+#endif // !HT_MEM_ARENA_H
