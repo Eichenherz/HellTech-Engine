@@ -239,16 +239,6 @@ static auto HpkPackAndQuantizeMeshletsPerSurface(
     return std::tuple{ outBlob, std::size( gpuMlts ) };
 }
 
-// TODO: add one in sys_sync
-inline void AtomicWait( const std::atomic<u64>& waitAddr, u64 waitVal )
-{
-    for( ;; )
-    {
-        u64 seenVal = waitAddr.load( std::memory_order_acquire );
-        if( seenVal >= waitVal ) break;
-        waitAddr.wait( seenVal );
-    }
-}
 inline void HpkExitWithMsg( std::string_view msg )
 {
     std::println( stderr, "{}", msg );

@@ -184,14 +184,18 @@ void job_system_ctx::SubmitJob( ht_job_t job )
 
 struct alignas( HT_CACHE_LINE_SZ ) upload_job_payload
 {
-    linear_arena                        jobArena                = {};
+    // NOTE: bc we capped at 1 MB max we'll pick 64 as the max; 128 would max cap at the fully empty ring
+    static constexpr u64 BATCH_SIZE = 64;
+
+    inline_array<dma_req, BATCH_SIZE>           deferredDeviceDMAReqs   = {};
+    inline_array<lod_upload_req, BATCH_SIZE>    surfsLODsToPromote      = {};
+
+    atomic_u64                                  deferredReqsDoneCount   = 0;
     // TODO: we might need to make this atomic for ARM;
     // but on x86 it would mean the actual result is drained a bit later, 8byte aligned load/store is atomic here
-    u64                                 uploadDoneWaitVal       = ~0ull; // NOTE: bc we check it against the timeline sema
-    atomic_u64                          deferredReqsDoneCount   = 0;
-    std::span<dma_req>                  deferredDeviceDMAReqs   = {};
-	std::span<const gpu_instance>       enttsToPromote          = {};
-    std::span<const surf_upload_req>    surfsToPromote          = {};
+    u64                                         uploadDoneWaitVal       = ~0ull; // NOTE: bc we check it against the timeline sema
+    u64                                         diskDMAReservation      : 32 = 0;
+    u64                                         deviceDMAReservation    : 32 = 0;
 };
 
 #include <ht_compression.h>
@@ -205,6 +209,9 @@ struct ht_batch_streamer
     // NOTE: basically, can the dataSizeFit in at most 1 full bmpWord ?
     //static_assert( ( 64 * DISK_DMA_SLOT_BYTES ) < ( 1ull << io_request::DATA_SZ_BITS ) );
 
+    // NOTE: so we can't really fill the io_queue
+    static_assert( ( STAGING_SZ_MB / RAW_DISK_SECTOR_ALIGNMENT ) <= IO_QUEUE_SUB_SLOT_NUM );
+
     static constexpr u64 N_SLOTS = 256;
 
     fixed_mpmc_ringbuff<upload_job_payload, N_SLOTS> batchesRing = {};
@@ -213,32 +220,21 @@ struct ht_batch_streamer
     spsc_byte_ring<true>    cpuStagingRing  = {};
     io_queue                diskQueue       = {};
     atomic_lock             streamerLock    = {}; // NOTE: SysIORing is not thread safe; nor our allocator
+    alignas( HT_CACHE_LINE_SZ )
+    atomic_semaphore        batchDoneSema   = {};
 
 } *g_pHtBatchStreamer = nullptr;
 
 
 struct ht_request_handle
 {
-    static constexpr u64 REQ_IDX_BITS           = 8;
-    static constexpr u64 BATCH_IDX_BITS         = 8;
-    static constexpr u64 STAGING_OFFSET_BITS    = 27;
-    static constexpr u64 COMP_SIZE_BITS         = 21;
-
-    static constexpr u64 MAX_REQS_PER_BATCH = 1ull << REQ_IDX_BITS;
-
-    static_assert( ht_batch_streamer::N_SLOTS <= ( 1ull << BATCH_IDX_BITS ) );
-    static_assert( STAGING_SZ_MB <= ( 1ull << STAGING_OFFSET_BITS ) );
-    static_assert( ( 1 * MB ) < ( 1ull << COMP_SIZE_BITS ) );
-
-    u64 ioReqIdx        : REQ_IDX_BITS          = 0; // NOTE: 1:1 with the decompression job
-    u64 batchIdx        : BATCH_IDX_BITS        = 0; // NOTE: this is fine be we hold the slot until completion
-    u64 stagingOffset   : STAGING_OFFSET_BITS   = 0;
-    u64 compressedSize  : COMP_SIZE_BITS        = 0;
+    u64 ioReqIdx : 32 = 0; // NOTE: 1:1 with the decompression job
+    u64 batchIdx : 32 = 0; // NOTE: this is fine be we hold the slot until completion
 
     bool operator==( const ht_request_handle& ) const = default;
 };
 
-static_assert( sizeof( ht_request_handle ) == sizeof( u64 ) );
+static_assert( sizeof( ht_request_handle ) <= sizeof( io_request ) );
 
 void HtDecompressPayloadAndTryIssueDeviceDma( const ht_request_handle hRequest )
 {
@@ -250,12 +246,14 @@ void HtDecompressPayloadAndTryIssueDeviceDma( const ht_request_handle hRequest )
 
     auto memScope = scoped_arena{ pThreadCtx->scratchArenas[ 0 ] };
 
-    auto compAsset = std::span<const u8>{ &g_pHtBatchStreamer->cpuStagingRing.mem[ hRequest.stagingOffset ],
-        hRequest.compressedSize };
+    auto compAsset = std::span<const u8>{ &g_pHtBatchStreamer->cpuStagingRing.mem[ thisDMAReq.firstByteDiskDMA ],
+        thisDMAReq.compSize };
     std::span<u8> rawAsset = HtZXCDecompressInMem( compAsset, pThreadCtx->scratchArenas[ 0 ] );
 
-    auto deviceStaging = std::span<u8>{ &g_pHtBatchStreamer->deviceDMARing.mem[ thisDMAReq.srcFirstByte ], thisDMAReq.compSize };
+    auto deviceStaging = std::span<u8>{ &g_pHtBatchStreamer->deviceDMARing.mem[ thisDMAReq.firstByteGPUStaging ],
+        thisDMAReq.rawSize };
     std::ranges::copy( rawAsset, &deviceStaging[ 0 ] );
+
 
     // NOTE: seq bc we write to the DMA req and might miss it
     u64 thisReqIdx = SysAtomicAdd64<sys_fence_t::SEQ_CST>( &pThisJob->deferredReqsDoneCount, 1 );
@@ -349,12 +347,6 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
     // TODO: wtf ?
     //HT_ASSERT( HPK_CONTENT_VERSION == hpkHeader.contentVersion );
 
-    // NOTE: this serves as a CPU dupe for our mesh refs;  u32 idxOfMeshDesc = meshRefs[ node.meshID ];
-    gpuPkdSurfaces  = ArenaNewArray<gpu_pkd_surface>( *pGameArena, hpkHeader.surfDescCount );
-    std::ranges::fill( gpuPkdSurfaces, gpu_pkd_surface{} );
-    surfRefCounts   = ArenaNewArray<u32>( *pGameArena, hpkHeader.surfDescCount );
-    std::ranges::fill( surfRefCounts, 0u );
-
     auto LmbdReadHpkBuff = [ & ]<TRIVIAL_T T>( u64 dataOffset, u64 elemCount ) HT_LAMBDA_FORCEINLINE -> std::span<T>
     {
         std::span out   = ArenaNewArray<T>( *pGameArena, elemCount );
@@ -369,11 +361,26 @@ void helltech::Init( u64 hInst, u64 hWnd, u16 width, u16 height )
     gpuInstSpan     = LmbdReadHpkBuff.operator()<gpu_instance>( hpkHeader.firstNodeOffsetInBytes, hpkHeader.nodeCount );
     surfDescSpan    = LmbdReadHpkBuff.operator()<hpk_surf_desc>( hpkHeader.firstSurfDescOffsetInBytes, hpkHeader.surfDescCount );
 
-    std::span<u8> cpuStagingMem = g_pVirtualAllocator->AllocVirtualBlock( STAGING_SZ_MB, 0 );
+    // NOTE: this serves as a CPU dupe for our mesh refs;  u32 idxOfMeshDesc = meshRefs[ node.meshID ];
+    // And we can prefill the data ( except for the LODs )
+    gpuPkdSurfaces  = ArenaNewArray<gpu_pkd_surface>( *pGameArena, hpkHeader.surfDescCount );
+    for( auto[ surfDesc, pkdSurf ] : std::views::zip( surfDescSpan, gpuPkdSurfaces ) )
+    {
+        pkdSurf = gpu_pkd_surface{
+            .lod3Err = surfDesc.lod3Errs,
+            .aabbMin = surfDesc.aabbMin,
+            .aabbMax = surfDesc.aabbMax,
+        };
+    }
+    surfRefCounts   = ArenaNewArray<u32>( *pGameArena, hpkHeader.surfDescCount );
+    std::ranges::fill( surfRefCounts, 0u );
+
+
+    u8* pMirroredMem = ( u8* ) ht_os_virtual_alloc_mirrored( STAGING_SZ_MB );
     g_pHtBatchStreamer = ArenaMake<ht_batch_streamer>( *pPersistentArena, ht_batch_streamer{
         .deviceDMARing  = spsc_byte_ring<false>{ g_pRenderer->GetDMABuffer() },
-        .cpuStagingRing = spsc_byte_ring<true>{ cpuStagingMem },
-        .diskQueue      = io_queue{ diskAssetStore, cpuStagingMem }
+        .cpuStagingRing = spsc_byte_ring<true>{ std::span{ pMirroredMem, STAGING_SZ_MB } },
+        .diskQueue      = io_queue{ diskAssetStore, std::span{ pMirroredMem, 2 * STAGING_SZ_MB } }
     } );
 }
 
@@ -386,135 +393,151 @@ void helltech::UploadAssets()
 
     std::span<const gpu_instance> nodes = gpuInstSpan.subspan( mostBytesCell.firstNodeIdx, mostBytesCell.nodeCount );
 
-    g_pJobSys->SubmitJob( [ this, nodes = nodes ]() -> void
+    std::span<u8> surfLodReqsMem = g_pVirtualAllocator->AllocVirtualBlock(
+        std::size( nodes ) * sizeof( lod_upload_req ), HtCurrentThreadIdx() );
+    auto surfLodReqs = borrowed_array{ FromBytes<lod_upload_req>( surfLodReqsMem ) };
+
+    // NOTE: for now the nodes and surfaces are 1 : 1
+    for( const gpu_instance& node : nodes )
     {
-        upload_job_payload* pUpJob = nullptr;
-        for( ;; )
-        {
-            pUpJob = g_pHtBatchStreamer->batchesRing.TryPush( upload_job_payload{} );
-            if( pUpJob ) break;
-        }
+        if( u32 refCount = surfRefCounts[ node.surfIdx ]++; refCount > 0 ) continue;
 
-        *pUpJob = upload_job_payload{
-            .jobArena       = g_pVirtualAllocator->AllocVirtualBlock( 16 * MB, HtCurrentThreadIdx() ),
-            .enttsToPromote = nodes,
-        };
+        // NOTE: for now we only need to upload lod 0 as we're testing stuff out
+        const hpk_surf_desc&    surfDesc    = surfDescSpan[ node.surfIdx ];
+        const hpk_lod_desc&     hpkLodLevel = surfDesc.lods[ 0 ];
 
-        auto surfReqs   = borrowed_array{ ArenaNewArray<surf_upload_req>(
-            pUpJob->jobArena, std::size( nodes ) ) };
+        surfLodReqs.push_back( {
+            .surfIdx    = node.surfIdx,
+            .lodIdx     = 0,
+            .mltCount   = hpkLodLevel.meshletCount,
+            .hAlloc     = g_pRenderer->AllocMeshletsMem( hpkLodLevel.byteCountRaw ),
+        } );
+    }
 
-        // NOTE: for now the nodes and surfaces are 1 : 1
-        for( const gpu_instance& node : nodes )
-        {
-            // TODO: wanna to sync this somehow when we get more threads working on uploads
-            if( u32 refCount = surfRefCounts[ node.surfIdx ]++; refCount > 0 ) continue;
-
-            // NOTE: for now we only need to upload lod 0 as we're testing stuff out
-            const hpk_surf_desc&    surfDesc    = surfDescSpan[ node.surfIdx ];
-            const hpk_lod_desc&     hpkLodLevel = surfDesc.lods[ 0 ];
-
-            ht_lod_alloc_t  lodAlloc    = g_pRenderer->AllocMeshletsMem( hpkLodLevel.byteCountRaw );
-            gpu_surf_lod    lod         = {
-                .firstByteOffset_4GB    = lodAlloc.offset,
-                .meshletCount           = ( u32 ) hpkLodLevel.meshletCount
-            };
-
-            surfReqs.push_back( {
-               .htSurf  = gpu_pkd_surface{
-                   .lod3Err = surfDesc.lod3Errs,
-                   .aabbMin = surfDesc.aabbMin,
-                   .aabbMax = surfDesc.aabbMax,
-                   .lods    = { lod }
-               },
-               .surfIdx = node.surfIdx,
-               .hAlloc  = { lodAlloc }
-            } );
-        }
-
-
-        auto dmaReqs    = borrowed_array{ ArenaNewArray<dma_req>(
-            pUpJob->jobArena, std::size( nodes ) ) };
-
-        u64 diskDMAReservation      = 0;
-        u64 deviceDMAReservation    = 0;
-
-        // TODO: maybe we'd wanna unlock in between ops or smth ?
+    // NOTE: yes, a borrowed_array is simply copied by val
+    g_pJobSys->SubmitJob( [ this, surfLodReqs = surfLodReqs ]() -> void
+    {
         g_pHtBatchStreamer->streamerLock.lock();
         defer{ g_pHtBatchStreamer->streamerLock.unlock(); };
 
-        // NOTE: for now the nodes and surfaces are 1 : 1
-        for( const surf_upload_req& surfReq : surfReqs )
+        std::span<const lod_upload_req> surfLodReqsSpan = surfLodReqs;
+        for( u64 batchIdx = 0; batchIdx < std::size( surfLodReqsSpan ); batchIdx += upload_job_payload::BATCH_SIZE )
         {
-            // NOTE: for now we only need to upload lod 0 as we're testing stuff out
+            u64 batchSz = std::min( upload_job_payload::BATCH_SIZE, std::size( surfLodReqsSpan ) - batchIdx );
+            std::span<const lod_upload_req> batchReqs = surfLodReqsSpan.subspan( batchIdx, batchSz );
 
-
-            auto[ firstByteToRead, readSizeInBytes ] = SysAlignReadToDiskSector(
-                hpkLodLevel.firstByteOffset_64GB, hpkLodLevel.byteCountCompressed );
-
-            diskDMAReservation      += readSizeInBytes;
-            deviceDMAReservation    += hpkLodLevel.byteCountRaw;
-
-            std::span<u8> readMem   = g_pHtBatchStreamer->cpuStagingRing.TryReserve( readSizeInBytes );
-            if( !std::size( readMem ) )
+            inline_array<disk_read_req, upload_job_payload::BATCH_SIZE> diskReads = {};
+            u64 cpuStagingReservation = 0;
+            u64 gpuStagingReservation = 0;
+            for( const lod_upload_req& lodReq : batchReqs )
             {
-                // issue batch
-                readMem   = g_pHtBatchStreamer->cpuStagingRing.TryReserve( readSizeInBytes );
+                const hpk_surf_desc&    surfDesc    = surfDescSpan[ lodReq.surfIdx ];
+                const hpk_lod_desc&     hpkLodLevel = surfDesc.lods[ 0 ];
+
+                auto[ firstByteToRead, readSizeInBytes ] = SysAlignReadToDiskSector(
+                    hpkLodLevel.firstByteOffset_64GB, hpkLodLevel.byteCountCompressed );
+
+                diskReads.push_back( {
+                    .firstByteToRead = firstByteToRead,
+                    .readSizeInBytes = readSizeInBytes
+                } );
+
+                cpuStagingReservation += readSizeInBytes;
+                gpuStagingReservation += hpkLodLevel.byteCountRaw;
             }
-            u64 firstDMAByteOffset  = &readMem[ 0 ] - &g_pHtBatchStreamer->cpuStagingRing.mem[ 0 ];
-            HT_ASSERT( IsAlignedToPot( firstDMAByteOffset, RAW_DISK_SECTOR_ALIGNMENT ) );
 
-            auto hRequest = ht_request_handle{
-                .ioReqIdx       = std::size( dmaReqs ),
-                .batchIdx       = HtRingSlotIdx( g_pHtBatchStreamer->batchesRing, pUpJob ),
-                .stagingOffset  = firstDMAByteOffset,
-                .compressedSize = hpkLodLevel.byteCountCompressed
+            u64 cpuStagingOffset = g_pHtBatchStreamer->cpuStagingRing.TryReserveOffset( cpuStagingReservation );
+            while( ~0ull == cpuStagingOffset ) [[ unlikely ]]
+            {
+                u64 currentVal = g_pHtBatchStreamer->batchDoneSema.ReadCurrent();
+                g_pHtBatchStreamer->batchDoneSema.WaitFor( currentVal + 1, ~0ull );
+                cpuStagingOffset = g_pHtBatchStreamer->cpuStagingRing.TryReserveOffset( cpuStagingReservation );
+            }
+
+            u64 gpuStagingOffset = g_pHtBatchStreamer->deviceDMARing.TryReserveOffset( gpuStagingReservation );
+            while( ~0ull == gpuStagingOffset ) [[ unlikely ]]
+            {
+                u64 currentVal = g_pHtBatchStreamer->batchDoneSema.ReadCurrent();
+                g_pHtBatchStreamer->batchDoneSema.WaitFor( currentVal, ~0ull );
+                gpuStagingOffset = g_pHtBatchStreamer->deviceDMARing.TryReserveOffset( gpuStagingReservation );
+            }
+
+            upload_job_payload* pUpJob = g_pHtBatchStreamer->batchesRing.TryPush( upload_job_payload{} );
+            while( !pUpJob ) [[ unlikely ]]
+            {
+                u64 currentVal = g_pHtBatchStreamer->batchDoneSema.ReadCurrent();
+                g_pHtBatchStreamer->batchDoneSema.WaitFor( currentVal, ~0ull );
+                pUpJob = g_pHtBatchStreamer->batchesRing.TryPush( upload_job_payload{} );
+            }
+
+            u64 ringBatchIdx = HtRingSlotIdx( g_pHtBatchStreamer->batchesRing, pUpJob );
+
+            inline_array<dma_req, upload_job_payload::BATCH_SIZE> dmaReqs = {};
+            for( u64 i = 0; i < std::size( diskReads ); ++i )
+            {
+                const disk_read_req&    diskRead    = diskReads[ i ];
+                const lod_upload_req&   lodReq      = batchReqs[ i ];
+                // NOTE: for now we only need to upload lod 0 as we're testing stuff out
+                const hpk_lod_desc&     hpkLodLevel = surfDescSpan[ lodReq.surfIdx ].lods[ 0 ];
+
+                HT_ASSERT( !g_pHtBatchStreamer->diskQueue.TryEnqueue( diskRead.firstByteToRead,
+                    diskRead.readSizeInBytes, cpuStagingOffset, diskRead.readSizeInBytes,
+                    std::bit_cast<u64>( ht_request_handle{ .ioReqIdx = i, .batchIdx = ringBatchIdx } ) ) );
+
+                dmaReqs.push_back( {
+                    .firstByteDiskDMA       = cpuStagingOffset + hpkLodLevel.firstByteOffset_64GB - diskRead.firstByteToRead,
+                    .firstByteGPUStaging    = gpuStagingOffset,
+                    .vramFirstByte          = lodReq.hAlloc.offset,
+                    .compSize               = hpkLodLevel.byteCountCompressed,
+                    .rawSize                = hpkLodLevel.byteCountRaw
+                } );
+
+                cpuStagingOffset += diskRead.readSizeInBytes;
+                gpuStagingOffset += hpkLodLevel.byteCountRaw;
+            }
+
+            *pUpJob = upload_job_payload{
+                .deferredDeviceDMAReqs   = dmaReqs,
+                .surfsLODsToPromote      = decltype( pUpJob->surfsLODsToPromote ){ std::from_range, batchReqs },
+                .diskDMAReservation      = SysAtomicRead64<sys_fence_t::NONE>( &g_pHtBatchStreamer->cpuStagingRing.writeIdx ),
+                .deviceDMAReservation    = SysAtomicRead64<sys_fence_t::NONE>( &g_pHtBatchStreamer->deviceDMARing.writeIdx )
             };
-            HT_ASSERT( !g_pHtBatchStreamer->diskQueue.TryEnqueue( firstByteToRead, readSizeInBytes, firstDMAByteOffset,
-                readSizeInBytes, std::bit_cast<u64>( hRequest ) ) );
 
-            u64 slotSrcFirstByteOffset = hpkLodLevel.firstByteOffset_64GB & ( RAW_DISK_SECTOR_ALIGNMENT - 1 );
-            // NOTE: this shit sucks but we're TOO lazy to alloc another one so we'll patch in the src in the
-            // decompressor thread
-            dmaReqs.push_back( {
-                .srcFirstByte   = firstDMAByteOffset + slotSrcFirstByteOffset,
-                .dstFirstByte   = lodAlloc.offset,
-                .compSize       = hpkLodLevel.byteCountCompressed,
-                .rawSize        = ( u32 ) hpkLodLevel.byteCountRaw
-            } );
+            HT_ASSERT( !g_pHtBatchStreamer->diskQueue.Submit() );
         }
 
-        pUpJob->surfsToPromote          = surfReqs;
-        pUpJob->deferredDeviceDMAReqs   = dmaReqs;
+        g_pVirtualAllocator->FreeVirtualBlock( AsBytesWritable( surfLodReqs.mem ) );
 
-        HT_ASSERT( !g_pHtBatchStreamer->diskQueue.Submit() );
 
-        inline_array<ht_request_handle, 4> decompJobBatch = {};
-        for( u64 ji = 0; ji < std::size( dmaReqs ); )
+        for( const ht_assembled_batch& thisBatch : htAsmBatches )
         {
-            u64 hUserData = g_pHtBatchStreamer->diskQueue.TryDrainCompletion();
-            if( !hUserData )
+            inline_array<ht_request_handle, 4> decompJobBatch = {};
+            for( u64 ji = 0; ji < std::size( batchDMAReqs ); )
             {
-                SysThreadSleep( 4 );
-                continue;
-            }
-            ++ji;
-
-            decompJobBatch.push_back( std::bit_cast<ht_request_handle>( hUserData ) );
-            if( ( std::size( decompJobBatch ) < decompJobBatch.capacity() ) && ( ji < std::size( dmaReqs ) ) ) continue;
-
-            g_pJobSys->SubmitJob( [ hReqBatch = decompJobBatch ]() -> void
-            {
-                HT_ASSERT( std::size( hReqBatch ) );
-                for( ht_request_handle hReq : hReqBatch )
+                u64 hUserData = g_pHtBatchStreamer->diskQueue.TryDrainCompletion();
+                if( !hUserData )
                 {
-                    HtDecompressPayloadAndTryIssueDeviceDma( hReq );
+                    SysThreadSleep( 1 );
+                    continue;
                 }
-            } );
+                ++ji;
 
-            decompJobBatch.clear();
+                decompJobBatch.push_back( std::bit_cast<ht_request_handle>( hUserData ) );
+                if( ( std::size( decompJobBatch ) < decompJobBatch.capacity() ) && ( ji < std::size( batchDMAReqs ) ) ) continue;
+
+                g_pJobSys->SubmitJob( [ hReqBatch = decompJobBatch ]() -> void
+                {
+                    HT_ASSERT( std::size( hReqBatch ) );
+                    for( ht_request_handle hReq : hReqBatch )
+                    {
+                        HtDecompressPayloadAndTryIssueDeviceDma( hReq );
+                    }
+                } );
+
+                decompJobBatch.clear();
+            }
         }
     } );
-
 }
 
 void helltech::DrainDMABatches()
@@ -526,7 +549,7 @@ void helltech::DrainDMABatches()
 
     for( upload_job_payload upJob = {}; g_pHtBatchStreamer->batchesRing.TryPopIf( upJob, LmbdDeviceDMADone ); )
     {
-        for( const auto& surf : upJob.surfsToPromote )
+        for( const auto& surf : upJob.surfsLODsToPromote )
         {
             gpuPkdSurfaces[ surf.surfIdx ] = surf.htSurf;
         }

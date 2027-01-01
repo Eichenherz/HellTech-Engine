@@ -442,21 +442,21 @@ template void SysAtomicWrite64<sys_fence_t::NONE>( atomic_u64*, u64 );
 template void SysAtomicWrite64<sys_fence_t::REL>( atomic_u64*, u64 );
 template void SysAtomicWrite64<sys_fence_t::SEQ_CST>( atomic_u64*, u64 );
 
-sys_semaphore::sys_semaphore() : hndl{ ( u64 ) CreateSemaphoreW( 0, 0, LONG_MAX, 0 ) }
+bool SysWaitOnAtomic( atomic_u64* pAddr, u64 comparand, u64 millisecs )
 {
-	WIN_CHECK( Win32IsHandleValid( ( HANDLE ) hndl ) );
+    DWORD dwWaitTimeMs = std::min( millisecs, ( u64 ) INFINITE );
+    if( !WaitOnAddress( pAddr, &comparand, sizeof( comparand ), dwWaitTimeMs ) )
+    {
+        WIN_CHECK( ERROR_TIMEOUT == GetLastError() );
+        return false;
+    }
+
+    return true;
 }
 
-u32 SysSemaphoreRelease( sys_semaphore sema, u32 releaseVal )
+void SysWakeByAtomicsAddr( atomic_u64* pAddr, bool all )
 {
-	u32 prevCount = 0;
-	WIN_CHECK( ReleaseSemaphore( ( HANDLE ) sema.hndl, releaseVal, ( LPLONG ) &prevCount ) );
-	return prevCount;
-}
-void SysSemaphoreWait( sys_semaphore sema, u32 millisecs )
-{
-	// TODO: might wanna do more stuff based on retval
-	WIN_CHECK( WAIT_FAILED != WaitForSingleObject( ( HANDLE ) sema.hndl, millisecs ) );
+    return all ? WakeByAddressAll( ( void* ) pAddr ) : WakeByAddressSingle( ( void* ) pAddr );
 }
 // ---------------------------------------------------------------------------------------------------------------
 

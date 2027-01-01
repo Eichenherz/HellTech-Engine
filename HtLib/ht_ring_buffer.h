@@ -275,19 +275,19 @@ inline std::span<u8> SPSCRingReserveNonMirrored( auto&& self, u64 allocSzBytes )
 {
     u64 currWriteCursor = SysAtomicRead64<sys_fence_t::ACQ>( &self.writeIdx );
     // NOTE: we only need to bother bc the mem will be vulkan mem extern which RenderDoc CANNOT handle
-    u64 memOffset       = currWriteCursor & ( std::size( self.mem ) - 1 );
-    u64 tailPadSzBytes  = ( ( memOffset + allocSzBytes ) > std::size( self.mem ) )
-                            ? ( std::size( self.mem ) - memOffset ) : 0;
+    u64 buffByteCount   = std::size( self.mem );
+    u64 memOffset       = currWriteCursor & ( buffByteCount - 1 );
+    u64 tailPadSzBytes  = ( ( memOffset + allocSzBytes ) > buffByteCount ) ? ( buffByteCount - memOffset ) : 0;
     u64 newWriteCursor  = currWriteCursor + tailPadSzBytes + allocSzBytes;
-    if( ( newWriteCursor - self.cachedReadIdx ) > std::size( self.mem ) )
+    if( ( newWriteCursor - self.cachedReadIdx ) > buffByteCount )
     {
         self.cachedReadIdx = SysAtomicRead64<sys_fence_t::ACQ>( &self.readIdx );
-        if( ( newWriteCursor - self.cachedReadIdx ) > std::size( self.mem ) ) return {};
+        if( ( newWriteCursor - self.cachedReadIdx ) > buffByteCount ) return {};
     }
 
     SysAtomicAdd64<sys_fence_t::NONE>( &self.writeIdx, tailPadSzBytes + allocSzBytes );
 
-    return { &self.mem[ ( memOffset + tailPadSzBytes ) & ( std::size( self.mem ) - 1 ) ], allocSzBytes };
+    return { &self.mem[ ( memOffset + tailPadSzBytes ) & ( buffByteCount - 1 ) ], allocSzBytes };
 }
 
 inline std::span<u8> SPSCRingReserveMirrored( auto&& self, u64 allocSzBytes )
@@ -325,6 +325,12 @@ struct spsc_byte_ring
     {
         if constexpr( IS_MIRRORED ) return SPSCRingReserveMirrored( self, allocSzBytes );
         else return SPSCRingReserveNonMirrored( self, allocSzBytes );
+    }
+
+    HT_FORCEINLINE u64 TryReserveOffset( this auto&& self, u64 allocSzBytes )
+    {
+        std::span<u8> reservedMem = self.TryReserve( allocSzBytes );
+        return std::size( reservedMem ) ? u64( &reservedMem[ 0 ] - &self.mem[ 0 ] ) : ~0ull;
     }
 
     void Release( this auto&& self, u64 allocSzBytes )

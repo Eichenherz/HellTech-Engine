@@ -81,19 +81,28 @@ struct ht_surf_alloc
 
 using HSURF32 = soa_slot_array<ht_surf_alloc, gpu_pkd_surface>::hndl_t;
 
-struct surf_upload_req
+struct lod_upload_req
 {
-    gpu_pkd_surface htSurf  = {};
-    u64             surfIdx = 0;
-    ht_surf_alloc   hAlloc  = {};
+    u64             surfIdx     : 37    = 0;
+    u64             lodIdx      : 3     = 0;
+    u64             mltCount    : 24    = 0;
+    ht_lod_alloc_t  hAlloc              = {};
+};
+
+struct disk_read_req // NOTE: both have to be disk sector aligned
+{
+    u64 firstByteToRead : 40 = 0;
+    u64 readSizeInBytes : 24 = 0;
 };
 
 struct dma_req
 {
-    u64 srcFirstByte    : 32 = 0;
-    u64 dstFirstByte    : 32 = 0;
-    u64 compSize        : 32 = 0;
-    u64 rawSize         : 32 = 0;
+    u64 firstByteDiskDMA    : 32 = 0;
+    u64 firstByteGPUStaging : 32 = 0;
+    u64 vramFirstByte       : 32 = 0;
+    u64 compSize            : 32 = 0;
+    u64 rawSize             : 32 = 0;
+    u64 padding             : 32 = 0;
 };
 
 struct frame_data

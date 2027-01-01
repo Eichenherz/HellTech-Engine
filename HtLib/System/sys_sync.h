@@ -7,13 +7,6 @@
 #include <ht_utils.h>
 #include "sys_thread.h"
 
-enum sys_thread_signal : i64
-{
-    SYS_THREAD_SIGNAL_SLEEP		= 0,
-    SYS_THREAD_SIGNAL_WAKEUP	= 1,
-    SYS_THREAD_SIGNAL_EXIT		= -1
-};
-
 
 using atomic_u64 = volatile u64;
 
@@ -58,6 +51,9 @@ template<sys_fence_t BARRIER>
 u64 SysAtomicRead64( atomic_u64* pAddr );
 template<sys_fence_t BARRIER>
 void SysAtomicWrite64( atomic_u64* pAddr, u64 value );
+// NOTE: waits until val != comparand
+bool SysWaitOnAtomic( atomic_u64* pAddr, u64 comparand, u64 millisecs = ~0ull );
+void SysWakeByAtomicsAddr( atomic_u64* pAddr, bool all = true );
 
 
 // NOTE: inspired by Fedor Pikus
@@ -76,17 +72,29 @@ struct alignas( HT_CACHE_LINE_SZ ) atomic_lock
     void unlock() { SysAtomicWrite64<sys_fence_t::REL>( &flag, 0 ); }
 };
 
-struct sys_semaphore
+struct atomic_semaphore
 {
-    const u64 hndl;
+    mutable atomic_u64 counter = 0;
 
-    sys_semaphore();
+    bool WaitFor( u64 waitVal, u64 timeMs )
+    {
+        for( ;; )
+        {
+            const u64 seenVal = SysAtomicRead64<sys_fence_t::ACQ>( &counter );
+            if( seenVal >= waitVal ) break;
+            // NOTE: SysWaitOnAtomic will return false if the time expired before the val got changed
+            if( !SysWaitOnAtomic( &counter, seenVal, timeMs ) ) return false;
+        }
+        return true;
+    }
+    u64 Signal( u64 val )
+    {
+        u64 oldVal = SysAtomicAdd64<sys_fence_t::REL>( &counter, val );
+        SysWakeByAtomicsAddr( &counter, true );
+        return oldVal + val;
+    }
+    u64 ReadCurrent() const { return SysAtomicRead64<sys_fence_t::NONE>( &counter ); }
 };
-
-static_assert( sizeof( sys_semaphore ) <= sizeof( u64 ) );
-
-u32 SysSemaphoreRelease( sys_semaphore sema, u32 releaseVal );
-void SysSemaphoreWait( sys_semaphore sema, u32 millisecs );
 
 #endif // !SYS_SYNC_H
 
